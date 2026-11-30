@@ -96,7 +96,7 @@ fn watch_loop(app: AppHandle) {
         // In sight again, maybe without the focus: the page is told once more, so it
         // says it has painted and the cover comes off.
         let back = watch.came_back(hidden) && locked;
-        if let Some(reason) = watch.tick(Tick { now: at, idle, hidden }, limit) {
+        if let Some(reason) = watch.tick(Tick { now: at, idle }, limit) {
             lock_for(&app, reason);
         }
         if back || woke {

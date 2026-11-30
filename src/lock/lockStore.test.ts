@@ -132,7 +132,6 @@ describe("lock state in the page", () => {
 
   it.each<[LockReason, boolean]>([
     ["start", true],
-    ["hidden", true],
     ["session", true],
     ["sleep", true],
     ["manual", false],

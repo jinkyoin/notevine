@@ -44,7 +44,6 @@ pub enum Reason {
     Start,
     Manual,
     Idle,
-    Hidden,
     Session,
     Sleep,
 }
@@ -229,7 +228,7 @@ impl AppLock {
         if i.config.mode == Mode::Off {
             return false;
         }
-        if i.locked && !matches!(reason, Reason::Hidden | Reason::Session | Reason::Sleep) {
+        if i.locked && !matches!(reason, Reason::Session | Reason::Sleep) {
             return false;
         }
         i.locked = true;

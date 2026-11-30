@@ -82,6 +82,6 @@ export function shouldAutoPrompt(s: LockStatus, shown: boolean, promptedEpoch: n
     !s.away &&
     shown &&
     s.epoch !== promptedEpoch &&
-    (s.reason === "start" || s.reason === "hidden" || s.reason === "session" || s.reason === "sleep")
+    (s.reason === "start" || s.reason === "session" || s.reason === "sleep")
   );
 }

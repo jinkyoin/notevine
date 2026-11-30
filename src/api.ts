@@ -273,7 +273,7 @@ export interface PluginInfo {
 
 /** App lock (NFR-SEC-04). "broken": the settings file can't be read, so the app stays locked. */
 export type LockMode = "off" | "hello" | "password" | "broken";
-export type LockReason = "start" | "manual" | "idle" | "hidden" | "session" | "sleep";
+export type LockReason = "start" | "manual" | "idle" | "session" | "sleep";
 export interface LockStatus {
   mode: LockMode;
   locked: boolean;
