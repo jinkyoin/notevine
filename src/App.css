@@ -3604,10 +3604,6 @@ textarea.ai-instructions {
   margin: 8px 0 12px;
   white-space: pre-wrap;
 }
-.ae-wait {
-  padding: 24px 0;
-  text-align: center;
-}
 .ae-card {
   border: 1px solid var(--border);
   border-radius: 8px;

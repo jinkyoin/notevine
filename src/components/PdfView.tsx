@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as pdfjs from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+import "pdfjs-dist/web/pdf_viewer.css";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { openPath as openWithOs } from "@tauri-apps/plugin-opener";
 import { api, errorMessage } from "../api";

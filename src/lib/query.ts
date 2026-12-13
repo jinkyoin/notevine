@@ -30,7 +30,3 @@ export function parseQuery(input: string): SearchQuery {
   }
   return q;
 }
-
-export function isEmptyQuery(q: SearchQuery): boolean {
-  return !q.text.length && !q.tags.length && !q.props.length && !q.date;
-}

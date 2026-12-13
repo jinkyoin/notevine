@@ -1,6 +1,6 @@
 // AI 도우미 (FR-AI-01~06): 설치·로그인된 Claude Code / Codex CLI로 질의한다.
 // 노트 내용은 사용자가 전송 확인(SCR-19)을 거친 것만 보낸다 (FR-AI-03, NFR-SEC-02).
-import { api, type AiEvent, type AiProvider, type ContextNote } from "./api";
+import { api, type AiEvent, type AiProvider } from "./api";
 
 import { tx } from "./i18n";
 const KEY_ENABLED = "notevine.ai.enabled";
@@ -348,8 +348,4 @@ export function runAi(
     api.aiRun(id, provider, system, prompt, notes, opts.files ?? [], aiPrefs.model(provider) || null, !!opts.web, onEvent).catch((err) => reject(err instanceof Error ? err : new Error(String((err as { message?: string })?.message ?? err))));
   });
   return { id, done, cancel: () => void api.aiCancel(id).catch(() => {}) };
-}
-
-export function totalChars(notes: ContextNote[]): number {
-  return notes.reduce((n, x) => n + x.chars, 0);
 }

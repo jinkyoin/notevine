@@ -19,16 +19,9 @@ import { TaskList } from "./TaskList";
 import { QuickOpen } from "./QuickOpen";
 import { PropertiesPanel } from "./PropertiesPanel";
 import { HistoryPanel } from "./HistoryPanel";
-import { VersionView } from "./VersionView";
 import { FolderView } from "./FolderView";
 import { SplitPane } from "./SplitPane";
-import { DeletedNotes } from "./DeletedNotes";
-import { MarkdownHelp } from "./MarkdownHelp";
-import { UserManual } from "./UserManual";
-import { WebClip } from "./WebClip";
 // Not in the PdfView chunk: loaded later, it would come after App.css and win over its rules.
-import "pdfjs-dist/web/pdf_viewer.css";
-import { CanvasView } from "./CanvasView";
 import { PanelResizer } from "./PanelResizer";
 import { PluginPanels } from "./PluginPanels";
 import { usePluginHost } from "../plugins";
@@ -37,7 +30,6 @@ import { IdeaBoard } from "./IdeaBoard";
 import { CommandPalette } from "./CommandPalette";
 import { QuickMemo } from "./QuickMemo";
 import { TemplatePicker } from "./TemplatePicker";
-import { Settings } from "./Settings";
 import { autoBackupDue, CHECK_MINUTES } from "../lib/autoBackup";
 import { AiPanel } from "./AiPanel";
 import { AiPreview, AiSendConfirm } from "./AiDialogs";
@@ -47,6 +39,15 @@ import { tx } from "../i18n";
 
 // pdf.js is large and most sessions never open a PDF.
 const PdfView = lazy(() => import("./PdfView").then((m) => ({ default: m.PdfView })));
+// Screens opened now and then load on first use, so the app starts with less to parse.
+// The manual carries the whole of docs/사용자매뉴얼.md.
+const CanvasView = lazy(() => import("./CanvasView").then((m) => ({ default: m.CanvasView })));
+const Settings = lazy(() => import("./Settings").then((m) => ({ default: m.Settings })));
+const DeletedNotes = lazy(() => import("./DeletedNotes").then((m) => ({ default: m.DeletedNotes })));
+const MarkdownHelp = lazy(() => import("./MarkdownHelp").then((m) => ({ default: m.MarkdownHelp })));
+const UserManual = lazy(() => import("./UserManual").then((m) => ({ default: m.UserManual })));
+const WebClip = lazy(() => import("./WebClip").then((m) => ({ default: m.WebClip })));
+const VersionView = lazy(() => import("./VersionView").then((m) => ({ default: m.VersionView })));
 /** The vault's `.app/custom.css`, last in the page so it wins over the app's own styles. */
 function applyUserCss(text: string) {
   let el = document.getElementById("user-css");
@@ -123,6 +124,8 @@ export function MainLayout() {
   const tableView = useApp((s) => s.tableView);
   const pdfView = useApp((s) => s.pdfView);
   const canvasView = useApp((s) => s.canvasView);
+  const modal = useApp((s) => s.modal);
+  const versionView = useApp((s) => s.versionView);
   const splitPath = useApp((s) => s.splitPath);
   const sidebarTab = useApp((s) => s.sidebarTab);
   const preset = useApp((s) => s.config.preset_enabled);
@@ -316,7 +319,9 @@ export function MainLayout() {
           <div className="pane">
             <TabBar />
             {canvasView ? (
-              <CanvasView key={canvasView} path={canvasView} />
+              <Suspense fallback={null}>
+                <CanvasView key={canvasView} path={canvasView} />
+              </Suspense>
             ) : pdfView ? (
               <Suspense fallback={null}>
                 <PdfView key={pdfView.path} path={pdfView.path} page={pdfView.page} seq={pdfView.seq} />
@@ -365,12 +370,15 @@ export function MainLayout() {
       <CommandPalette />
       <QuickMemo />
       <TemplatePicker />
-      <Settings />
-      <DeletedNotes />
-      <MarkdownHelp />
-      <UserManual />
-      <WebClip />
-      <VersionView />
+      {/* Mounted only while open, so their code loads on first use. */}
+      <Suspense fallback={null}>
+        {modal === "settings" && <Settings />}
+        {modal === "deleted" && <DeletedNotes />}
+        {modal === "mdHelp" && <MarkdownHelp />}
+        {modal === "manual" && <UserManual />}
+        {modal === "clip" && <WebClip />}
+        {versionView && <VersionView />}
+      </Suspense>
       <AiSendConfirm />
       <AiPreview />
       <AiEdits />

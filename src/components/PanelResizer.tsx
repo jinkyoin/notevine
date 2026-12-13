@@ -10,7 +10,6 @@ const SPEC: Record<Side, { key: string; cssVar: string; def: number; min: number
   // The AI assistant needs room for its selectors and input.
   right: { key: "notevine.rightWidth", cssVar: "--right-w", def: 300, min: 240 },
 };
-export const SIDEBAR_DEFAULT = SPEC.left.def;
 /** Space the note in the middle always keeps. */
 const CENTER_MIN = 400;
 
