@@ -4218,3 +4218,36 @@ body.nv-locked > *:not(.lock-screen) {
   gap: 8px;
   padding: 8px 0;
 }
+
+/* 노트 속 동영상: 유튜브 플레이어와 첨부 동영상 */
+.nv-video {
+  display: block;
+  /* A long title must not widen the editor. */
+  contain: inline-size;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 640px;
+  margin: 8px 0;
+}
+.nv-video.playing {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #000;
+}
+.nv-video-frame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+.note-view video[data-embed] {
+  display: block;
+  max-width: 100%;
+  max-height: 480px;
+  margin: 8px 0;
+  border-radius: 4px;
+  background: #000;
+}

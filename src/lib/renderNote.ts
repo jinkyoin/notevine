@@ -7,6 +7,7 @@ import { tx } from "../i18n";
 import { calloutHead } from "./callout";
 import { computeTotals, displayCell, formatNumber, parseSheet } from "./sheet";
 import { evaluateSheet } from "./sheetFormula";
+import { VIDEO_FILE, youtubeId, youtubeStart } from "./video";
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
 const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/;
@@ -44,6 +45,7 @@ const wiki: TokenizerAndRendererExtension = {
       heading: string | null;
       alias: string | null;
     };
+    if (embed && VIDEO_FILE.test(target)) return `<video data-embed="${esc(target)}" controls preload="metadata"></video>`;
     if (embed && IMAGE.test(target)) {
       const width = alias && /^\d+$/.test(alias) ? ` width="${alias}"` : "";
       return `<img data-embed="${esc(target)}" alt="${esc(alias && !width ? alias : target)}"${width}>`;
@@ -287,6 +289,12 @@ function makeMarked() {
       },
       image({ href, title, text }) {
         const t = title ? ` title="${esc(title)}"` : "";
+        // ![제목](YouTube address): a box the read view turns into the YouTube player.
+        const yt = youtubeId(href);
+        if (yt) return `<span class="nv-video" data-youtube="${yt}" data-start="${youtubeStart(href)}" data-title="${esc(text)}"></span>`;
+        if (VIDEO_FILE.test(href) && !/^[a-z][a-z0-9+.-]*:/i.test(href)) {
+          return `<video data-embed="${esc(href)}" data-md="1" controls preload="metadata"></video>`;
+        }
         // Web images are not fetched (no network use without asking): show a link instead.
         if (/^https?:/i.test(href)) return `<a href="#" class="external" data-url="${esc(href)}"${t}>[그림] ${esc(text || href)}</a>`;
         if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return esc(text);

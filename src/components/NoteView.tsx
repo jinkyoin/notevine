@@ -11,6 +11,7 @@ import { headingKey, noteBlock, noteSection } from "../lib/headings";
 import { drawRichBlocks } from "../lib/richBlocks";
 
 import { tx } from "../i18n";
+import { youtubeBox } from "../lib/video";
 /** Embeds inside embeds go this deep; past that (or in a loop) the link is left as it is. */
 const MAX_EMBED_DEPTH = 3;
 
@@ -24,9 +25,12 @@ function markLinks(root: HTMLElement, notes: NoteRef[]) {
   });
 }
 
-/** Fills in local images; `from` is the note their paths are relative to. */
+/** Fills in local images and videos, and YouTube player boxes; `from` is the note their paths are relative to. */
 function fillImages(root: HTMLElement, from: string, live: () => boolean) {
-  root.querySelectorAll<HTMLImageElement>("img[data-embed]").forEach((img) => {
+  root.querySelectorAll<HTMLElement>(".nv-video[data-youtube]").forEach((el) => {
+    el.replaceWith(youtubeBox(el.dataset.youtube!, Number(el.dataset.start) || 0, el.dataset.title ?? ""));
+  });
+  root.querySelectorAll<HTMLImageElement | HTMLVideoElement>("img[data-embed], video[data-embed]").forEach((img) => {
     const target = img.dataset.embed!;
     const rel = img.dataset.md ? Promise.resolve(resolveDest(from, target)) : api.resolveAttachment(target, from);
     rel

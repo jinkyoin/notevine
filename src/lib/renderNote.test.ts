@@ -72,6 +72,19 @@ describe("noteToHtml", () => {
     expect(html).toContain('data-embed="첨부/a.png"');
   });
 
+  it("puts a YouTube player box for a YouTube address written as an image", () => {
+    const html = noteToHtml("![고양이 영상](<https://youtu.be/muJUP35k04c?t=5>)");
+    expect(html).toContain('<span class="nv-video" data-youtube="muJUP35k04c" data-start="5" data-title="고양이 영상"></span>');
+    expect(html).not.toContain("<iframe");
+    // Other web images still stay links.
+    expect(noteToHtml("![로고](https://x.y/a.png)")).not.toContain("nv-video");
+  });
+
+  it("shows video files as players", () => {
+    expect(noteToHtml("![[첨부/a.mp4]]")).toContain('<video data-embed="첨부/a.mp4" controls preload="metadata"></video>');
+    expect(noteToHtml("![영상](첨부/b.webm)")).toContain('<video data-embed="첨부/b.webm" data-md="1" controls preload="metadata"></video>');
+  });
+
   it("keeps color spans and the markdown inside them", () => {
     const html = noteToHtml('<span style="color: #e03131">**중요**</span> <span style="background-color: yellow">[[회의록]]</span>');
     expect(html).toContain('<span style="color: #e03131"><strong>중요</strong></span>');

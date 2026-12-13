@@ -7,6 +7,7 @@ import { composingStep, frontmatterEnd } from "./livePreview";
 import { resolveDest } from "./wikilinks";
 
 import { tx } from "../i18n";
+import { VIDEO_FILE, youtubeBox, youtubeId, youtubeStart } from "../lib/video";
 export interface AttachEnv {
   path(): string;
   folder(): string;
@@ -137,6 +138,49 @@ class ImageWidget extends WidgetType {
   }
 }
 
+/** An attached video, played in place. Clicks stay with the player, not the editor. */
+class VideoWidget extends WidgetType {
+  constructor(readonly src: string) {
+    super();
+  }
+  eq(o: VideoWidget) {
+    return o.src === this.src;
+  }
+  toDOM() {
+    const video = document.createElement("video");
+    video.className = "cm-embed-video";
+    video.src = this.src;
+    video.controls = true;
+    video.preload = "metadata";
+    return video;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+/** `![제목](YouTube address)`: the YouTube player, shown in place. */
+class YouTubeWidget extends WidgetType {
+  constructor(
+    readonly id: string,
+    readonly start: number,
+    readonly title: string,
+  ) {
+    super();
+  }
+  eq(o: YouTubeWidget) {
+    return o.id === this.id && o.start === this.start && o.title === this.title;
+  }
+  toDOM() {
+    const box = youtubeBox(this.id, this.start, this.title);
+    box.classList.add("cm-embed-video");
+    return box;
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
 class MissingWidget extends WidgetType {
   constructor(readonly target: string) {
     super();
@@ -217,10 +261,11 @@ export function attachments(env: AttachEnv): Extension {
         pos = line.to + 1;
         if (active.has(line.number)) continue;
         const add = (start: number, len: number, target: string, key: string, rel: () => Promise<string | null>) => {
-          if (!IMAGE.test(target)) return;
+          const video = VIDEO_FILE.test(target);
+          if (!video && !IMAGE.test(target)) return;
           const url = lookup(view, key, rel);
           if (url === undefined) return; // still resolving
-          const widget = url ? new ImageWidget(url, target) : new MissingWidget(target);
+          const widget = !url ? new MissingWidget(target) : video ? new VideoWidget(url) : new ImageWidget(url, target);
           out.push(Decoration.replace({ widget }).range(line.from + start, line.from + start + len));
         };
         for (const m of line.text.matchAll(EMBED_WIKI)) {
@@ -230,6 +275,13 @@ export function attachments(env: AttachEnv): Extension {
         for (const m of line.text.matchAll(EMBED_MD)) {
           let dest = m[1].trim();
           dest = dest.startsWith("<") ? dest.slice(1, dest.indexOf(">") < 0 ? undefined : dest.indexOf(">")) : dest.split(/\s+"/)[0];
+          const yt = youtubeId(dest);
+          if (yt) {
+            const title = /^!\[([^\]\n]*)\]/.exec(m[0])?.[1] ?? "";
+            const widget = new YouTubeWidget(yt, youtubeStart(dest), title);
+            out.push(Decoration.replace({ widget }).range(line.from + m.index!, line.from + m.index! + m[0].length));
+            continue;
+          }
           if (/^[a-z][a-z0-9+.-]*:/i.test(dest)) continue; // remote images are not loaded (no network use)
           const rel = resolveDest(env.path(), dest);
           if (rel) add(m.index!, m[0].length, rel, `m:${rel}`, async () => rel);
@@ -293,6 +345,8 @@ export function attachments(env: AttachEnv): Extension {
     plugin,
     handlers,
     EditorView.baseTheme({
+      ".cm-embed-video": { display: "block", margin: "6px 0" },
+      "video.cm-embed-video": { maxWidth: "100%", maxHeight: "480px", borderRadius: "4px", background: "#000" },
       ".cm-embed-img": { display: "block", maxWidth: "100%", maxHeight: "480px", margin: "6px 0", borderRadius: "4px" },
       ".cm-embed-missing": {
         display: "inline-block",
