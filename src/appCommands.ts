@@ -175,8 +175,8 @@ export function registerAppCommands(): () => void {
         const left = st().openPath!;
         const right = st().splitPath!;
         // Save both first, so neither side reads the other's note before its edits are on disk.
-        await st().flushEditor();
-        st().closeSplit();
+        if (!(await st().flushOrAsk())) return;
+        void st().closeSplit();
         st().openNote(right);
         st().openSplit(left);
       },

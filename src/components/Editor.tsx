@@ -23,13 +23,14 @@ import { colorSpans } from "../editor/colors";
 import { koDate } from "../editor/koDate";
 import { toggleTask } from "../lib/renderNote";
 import { viewKey } from "../lib/vaultMemory";
+import { draftToOffer, dropDraft, keepDraft, type Draft } from "../lib/drafts";
 import { switchGuard } from "../editor/switchGuard";
 import { installNoteZoom, onNoteZoom } from "../lib/noteZoom";
 import { FormatBar, ModeSwitch, type FormatAction } from "./FormatBar";
 import { NoteView } from "./NoteView";
 import { NoteTags } from "./NoteTags";
 
-import { tx } from "../i18n";
+import { dateLocale, tx } from "../i18n";
 const SAVE_DELAY_MS = 1000;
 const DOC_TEXT_DELAY_MS = 250;
 
@@ -207,6 +208,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     let dirty = false;
     let disposed = false;
     let saving: Promise<boolean> = Promise.resolve(true);
+    let writing = 0;
     let docTimer: number | undefined;
     // The right pane leaves the shared hooks alone: they belong to the main editor.
     const { setDocText, setEditText, setEditorApi } = side
@@ -214,7 +216,12 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       : useApp.getState();
     const scrollEl = scroller.current;
     // Taken now: by cleanup another note folder may already be open (FR-VLT-07).
-    const memoryKey = viewKey(useApp.getState().vault?.root ?? "", path);
+    const root = useApp.getState().vault?.root ?? "";
+    const memoryKey = viewKey(root, path);
+    /** Puts text that could not be written aside, to offer when the note opens again (NFR-REL-01). */
+    const keepAside = (text: string) => {
+      if (!keepDraft(root, path, text)) toast(tx("저장하지 못한 글을 따로 보관하지도 못했습니다: {0}", noteTitle(path)), "error");
+    };
     // Read on scroll: by cleanup the editor may already be off the page and read as 0.
     let top = 0;
     const onScroll = () => scrollEl && (top = scrollEl.scrollTop);
@@ -231,6 +238,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       const text = view.state.doc.toString();
       dirty = false;
       setSaveState("saving");
+      writing++;
       saving = saving
         .then(() => api.writeNote(path, text, force))
         .then(async ({ warning, conflict }) => {
@@ -256,8 +264,11 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           dirty = true;
           setSaveState("error");
           toast(tx("저장하지 못했습니다: {0}", errorMessage(e)), "error");
+          // The editor is gone (tab closed, note switched): the text lives on only as a draft.
+          if (disposed) keepAside(text);
           return false;
-        });
+        })
+        .finally(() => writing--);
       return saving;
     };
 
@@ -463,6 +474,8 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           if (next !== cur) view.dispatch({ changes: minimalChange(cur, next), userEvent: "input.properties" });
           return true;
         });
+        const draft = draftToOffer(root, path, text);
+        if (draft) void offerDraft(draft);
         // A new note opens with its name being typed in the tree; don't steal that focus.
         // Nor after a click in the file tree: the keyboard stays there (Delete on the row).
         const inTree = document.activeElement?.closest(".tree") != null;
@@ -470,7 +483,38 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       })
       .catch((e) => !disposed && setLoadError(errorMessage(e)));
 
-    setFlushEditor((force) => save(force), side);
+    /** Text kept aside when it could not be saved: put it back in, or let it go. */
+    const offerDraft = async (draft: Draft) => {
+      const restore = await useApp
+        .getState()
+        .ask(
+          tx("저장하지 못한 글"),
+          tx(
+            "이 노트에 저장하지 못하고 따로 보관한 글이 있습니다 ({0}). 그 글로 바꿀까요?\n\n바꾸면 지금 글은 히스토리에 남고, 실행 취소(Ctrl+Z)로 되돌릴 수 있습니다. 취소하면 보관한 글을 그대로 두고 다음에 이 노트를 열 때 다시 묻습니다.",
+            new Date(draft.at).toLocaleString(dateLocale()),
+          ),
+          tx("보관한 글로 바꾸기"),
+        );
+      // Not restored (or another question pushed this one aside): kept, and asked again next time.
+      if (!restore || disposed || !view) return;
+      const cur = view.state.doc.toString();
+      view.dispatch({ changes: minimalChange(cur, draft.text), userEvent: "input.restore" });
+      dropDraft(root, path);
+    };
+
+    setFlushEditor((force) => save(force), side, {
+      pending: () => {
+        if (view) flushSheetEdits(view);
+        return dirty || writing > 0;
+      },
+      discard: () => {
+        if (view) flushSheetEdits(view);
+        if (!view || !dirty) return;
+        window.clearTimeout(timer);
+        dirty = false;
+        keepAside(view.state.doc.toString());
+      },
+    });
 
     return () => {
       if (view) {

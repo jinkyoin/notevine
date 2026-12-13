@@ -138,6 +138,14 @@ export type OpenOpts = { newTab?: boolean };
 /** How an editor saves. Resolves false when it could not. */
 export type Flush = (force?: boolean) => Promise<boolean | void>;
 
+/** What an editor tells about edits not yet on disk (NFR-REL-01). */
+export interface UnsavedHooks {
+  /** True while there are edits not yet saved, or a save is still running. */
+  pending(): boolean;
+  /** The user chose to go on without saving: keep the text aside (drafts) and stop saving it. */
+  discard(): void;
+}
+
 interface AppStore {
   vault: VaultInfo | null;
   tree: TreeNode[];
@@ -210,6 +218,11 @@ interface AppStore {
   externalPaths: string[];
   /** Set by the editor; saves unsaved text before files move under it. False: something could not be saved. */
   flushEditor: Flush;
+  /**
+   * Saves both editors; when that fails, asks whether to go on without saving.
+   * True: go on (the unsaved text was kept aside as a draft). False: stay as it is.
+   */
+  flushOrAsk(): Promise<boolean>;
 
   /** Note folders on the rail at the window's left edge, in order (FR-VLT-07). */
   rail: RailEntry[];
@@ -291,7 +304,8 @@ interface AppStore {
   editNote(path: string, fn: (text: string) => string | null, failed: string): Promise<boolean>;
   /** Opens a note in the right pane, beside the current note. */
   openSplit(path: string): void;
-  closeSplit(): void;
+  /** False: the right pane's edits could not be saved and the user chose to keep it open. */
+  closeSplit(): Promise<boolean>;
   setPanels(p: { leftOpen?: boolean; rightOpen?: boolean }): void;
   goBack(): void;
   /** Closes a tab (the one on screen by default). */
@@ -347,7 +361,7 @@ interface AppStore {
   remove(path: string): Promise<void>;
   setEditing(e: Editing | null): void;
   /** Registers how the main editor (or, with `side`, the right pane's) saves; flushEditor saves both. */
-  setFlushEditor(fn: Flush, side?: boolean): void;
+  setFlushEditor(fn: Flush, side?: boolean, unsaved?: UnsavedHooks): void;
   toast(message: string, kind?: ToastKind, action?: Toast["action"]): void;
   dismissToast(id: number): void;
 }
@@ -378,6 +392,10 @@ const flushBoth: Flush = async (force) => {
   const saved = await Promise.all([flushMain(force), flushSide(force)]);
   return saved.every((s) => s !== false);
 };
+// Whether each editor has edits not yet on disk. An editor that doesn't tell (the canvas) counts as saved.
+const noUnsaved: UnsavedHooks = { pending: () => false, discard: () => {} };
+let unsavedMain = noUnsaved;
+let unsavedSide = noUnsaved;
 
 export const useApp = create<AppStore>((set, get) => {
   /** Tells about conflict copies the drive's app made since the last look. */
@@ -392,6 +410,39 @@ export const useApp = create<AppStore>((set, get) => {
         ? tx("드라이브가 만든 충돌본이 있습니다: {0}", fresh[0].copy)
         : tx("드라이브가 만든 충돌본이 {0}개 있습니다. 설정 > 백업에서 모두 볼 수 있습니다", fresh.length);
     get().toast(message, "info", { label: tx("열기"), run: () => get().openNote(fresh[0].copy) });
+  };
+
+  /** Asks whether to go on without saving; yes keeps the unsaved text aside first. */
+  const askDiscard = async (which: UnsavedHooks[]) => {
+    const go = await get().ask(
+      tx("저장하지 못한 편집"),
+      tx("저장하지 못한 편집이 있습니다. 저장하지 않고 진행할까요?\n\n진행하면 지금 글은 따로 보관했다가 그 노트를 다시 열 때 되살릴 수 있습니다."),
+      tx("저장하지 않고 진행"),
+      { focusCancel: true },
+    );
+    if (go) which.forEach((u) => u.discard());
+    return go;
+  };
+
+  /**
+   * Leaves what an editor shows (another note, a closed tab, a folder view). Right away when nothing is
+   * unsaved, as before; else after the save, and when that fails only if the user says to go on.
+   */
+  const leave = (go: () => void, side = false): Promise<boolean> => {
+    const which = side ? [unsavedSide] : [unsavedMain, unsavedSide];
+    const flush = side ? flushSide : get().flushEditor;
+    if (!which.some((u) => u.pending())) {
+      void flush();
+      go();
+      return Promise.resolve(true);
+    }
+    return flush()
+      .then((r) => r !== false, () => false)
+      .then((saved) => saved || askDiscard(which))
+      .then((ok) => {
+        if (ok) go();
+        return ok;
+      });
   };
 
   /** Runs a backend call and reports failures as an error toast. */
@@ -700,7 +751,7 @@ export const useApp = create<AppStore>((set, get) => {
         // Dialogs about the shown folder's notes close; typing stops until the switch is over.
         set({ switchLocked: true, versionView: null, modal: null, quickOpen: false });
         try {
-          await get().flushEditor();
+          if (!(await get().flushOrAsk())) return false;
           ai.stop();
           if (ai.preview?.streaming) ai.closePreview();
           // Kept even for a temporary folder until the open succeeds: a failed open stays on it.
@@ -807,7 +858,7 @@ export const useApp = create<AppStore>((set, get) => {
     },
 
     async closeVault() {
-      await get().flushEditor();
+      if (!(await get().flushOrAsk())) return;
       unlistenChanges?.();
       unlistenChanges = null;
       await attempt(() => api.closeVault());
@@ -839,16 +890,17 @@ export const useApp = create<AppStore>((set, get) => {
     },
 
     openNote(path, line, heading, opts) {
-      void get().flushEditor();
-      applyTabs(openTab(tabState(), path, !!opts?.newTab), {
-        tableView: null,
-        pdfView: null,
-        canvasView: null,
-        jumpLine: line ?? null,
-        jumpHeading: heading ?? null,
-        jumpSeq: line ? get().jumpSeq + 1 : get().jumpSeq,
-        recent: [path, ...get().recent.filter((p) => p !== path)].slice(0, 30),
-      });
+      void leave(() =>
+        applyTabs(openTab(tabState(), path, !!opts?.newTab), {
+          tableView: null,
+          pdfView: null,
+          canvasView: null,
+          jumpLine: line ?? null,
+          jumpHeading: heading ?? null,
+          jumpSeq: line ? get().jumpSeq + 1 : get().jumpSeq,
+          recent: [path, ...get().recent.filter((p) => p !== path)].slice(0, 30),
+        }),
+      );
     },
 
     setReadMode(readMode) {
@@ -895,8 +947,7 @@ export const useApp = create<AppStore>((set, get) => {
     },
 
     openPdf(path, page = 1) {
-      void get().flushEditor();
-      set({ pdfView: { path, page, seq: (get().pdfView?.seq ?? 0) + 1 }, tableView: null, canvasView: null });
+      void leave(() => set({ pdfView: { path, page, seq: (get().pdfView?.seq ?? 0) + 1 }, tableView: null, canvasView: null }));
     },
 
     closePdf() {
@@ -925,8 +976,7 @@ export const useApp = create<AppStore>((set, get) => {
     },
 
     openCanvas(path) {
-      void get().flushEditor();
-      set({ canvasView: path, pdfView: null, tableView: null });
+      void leave(() => set({ canvasView: path, pdfView: null, tableView: null }));
     },
 
     closeCanvas() {
@@ -1053,12 +1103,11 @@ export const useApp = create<AppStore>((set, get) => {
     },
 
     openSplit(path) {
-      void flushSide();
-      set({ splitPath: path });
+      void leave(() => set({ splitPath: path }), true);
     },
 
     closeSplit() {
-      set({ splitPath: null });
+      return leave(() => set({ splitPath: null }), true);
     },
 
     setTableView(tableView, mode, opts) {
@@ -1068,12 +1117,14 @@ export const useApp = create<AppStore>((set, get) => {
         set({ tableView: null, viewTabs: cur === null ? viewTabs : viewTabs.filter((v) => !sameView(v, { folder: cur, mode: folderMode })) });
         return;
       }
-      void get().flushEditor();
-      const next: ViewTab = { folder: tableView, mode: mode ?? folderMode };
-      const cur = get().tableView;
-      let tabs = opts?.replace && cur !== null ? viewTabs.filter((v) => !sameView(v, { folder: cur, mode: folderMode })) : viewTabs;
-      if (!tabs.some((v) => sameView(v, next))) tabs = [...tabs, next];
-      set({ tableView, folderMode: next.mode, viewTabs: tabs, pdfView: null, canvasView: null });
+      void leave(() => {
+        const { viewTabs, folderMode } = get();
+        const next: ViewTab = { folder: tableView, mode: mode ?? folderMode };
+        const cur = get().tableView;
+        let tabs = opts?.replace && cur !== null ? viewTabs.filter((v) => !sameView(v, { folder: cur, mode: folderMode })) : viewTabs;
+        if (!tabs.some((v) => sameView(v, next))) tabs = [...tabs, next];
+        set({ tableView, folderMode: next.mode, viewTabs: tabs, pdfView: null, canvasView: null });
+      });
     },
 
     closeViewTab(tab) {
@@ -1117,48 +1168,56 @@ export const useApp = create<AppStore>((set, get) => {
     goBack() {
       // A PDF or canvas shown over the note: back is the note.
       if (get().pdfView || get().canvasView) return set({ pdfView: null, canvasView: null });
-      const next = goHistory(tabState(), -1, (p) => !!findNode(get().tree, p));
-      if (!next) return;
-      void get().flushEditor();
-      applyTabs(next, { jumpLine: null });
+      if (!goHistory(tabState(), -1, (p) => !!findNode(get().tree, p))) return;
+      void leave(() => {
+        const next = goHistory(tabState(), -1, (p) => !!findNode(get().tree, p));
+        if (next) applyTabs(next, { jumpLine: null });
+      });
     },
 
     closeTab(path = get().openPath ?? undefined) {
       if (!path || !get().tabs.some((t) => t.path === path)) return;
-      if (path === get().openPath) void get().flushEditor();
-      rememberClosed([path]);
-      applyTabs(closeTab(tabState(), path), { jumpLine: null });
+      const close = () => {
+        if (!get().tabs.some((t) => t.path === path)) return;
+        rememberClosed([path]);
+        applyTabs(closeTab(tabState(), path), { jumpLine: null });
+      };
+      if (path === get().openPath) void leave(close);
+      else close();
     },
 
     closeOtherTabs(path = get().openPath ?? undefined) {
       if (!path) return;
-      rememberClosed(get().tabs.map((t) => t.path).filter((p) => p !== path));
-      if (path !== get().openPath) void get().flushEditor();
-      applyTabs(closeOtherTabs(tabState(), path), { jumpLine: null });
+      const close = () => {
+        rememberClosed(get().tabs.map((t) => t.path).filter((p) => p !== path));
+        applyTabs(closeOtherTabs(tabState(), path), { jumpLine: null });
+      };
+      if (path !== get().openPath) void leave(close);
+      else close();
     },
 
     stepTab(dir) {
-      const next = stepTab(tabState(), dir);
-      if (next.active === get().openPath) return;
-      void get().flushEditor();
-      applyTabs(next, { jumpLine: null });
+      if (stepTab(tabState(), dir).active === get().openPath) return;
+      void leave(() => applyTabs(stepTab(tabState(), dir), { jumpLine: null }));
     },
 
     reopenClosedTab() {
       const { closedTabs, tabs, tree } = get();
       const open = new Set(tabs.map((t) => t.path));
       const closed = [...closedTabs].reverse().find((c) => !open.has(c.tab.path) && findNode(tree, c.tab.path));
-      set({ closedTabs: closed ? closedTabs.filter((c) => c !== closed) : [] });
-      if (!closed) return;
-      void get().flushEditor();
-      applyTabs(reopenTab(tabState(), closed), { jumpLine: null });
+      if (!closed) return set({ closedTabs: [] });
+      void leave(() => {
+        set({ closedTabs: get().closedTabs.filter((c) => c !== closed) });
+        applyTabs(reopenTab(tabState(), closed), { jumpLine: null });
+      });
     },
 
     goForward() {
-      const next = goHistory(tabState(), 1, (p) => !!findNode(get().tree, p));
-      if (!next) return;
-      void get().flushEditor();
-      applyTabs(next, { jumpLine: null });
+      if (!goHistory(tabState(), 1, (p) => !!findNode(get().tree, p))) return;
+      void leave(() => {
+        const next = goHistory(tabState(), 1, (p) => !!findNode(get().tree, p));
+        if (next) applyTabs(next, { jumpLine: null });
+      });
     },
 
     async saveConfig(config) {
@@ -1406,7 +1465,7 @@ export const useApp = create<AppStore>((set, get) => {
     },
 
     async rename(path, newName) {
-      await get().flushEditor();
+      if (!(await get().flushOrAsk())) return;
       if (!get().config.update_links_on_rename) return doRename(path, newName, false);
       const changes = await attempt(() => api.previewRename(path, newName));
       if (!changes) return;
@@ -1420,7 +1479,7 @@ export const useApp = create<AppStore>((set, get) => {
     },
 
     async move(path, newParent) {
-      await get().flushEditor();
+      if (!(await get().flushOrAsk())) return;
       if (!get().config.update_links_on_rename) return doMove(path, newParent, false);
       const changes = await attempt(() => api.previewMove(path, newParent));
       if (!changes) return;
@@ -1429,7 +1488,7 @@ export const useApp = create<AppStore>((set, get) => {
     },
 
     async remove(path) {
-      await get().flushEditor();
+      if (!(await get().flushOrAsk())) return;
       const ok = await attempt(() => api.deleteEntry(path).then(() => true));
       if (!ok) return;
       // The deleted note (or everything in the deleted folder) leaves its tabs.
@@ -1439,10 +1498,23 @@ export const useApp = create<AppStore>((set, get) => {
       get().toast(tx("휴지통으로 옮겼습니다"));
     },
 
-    setFlushEditor(fn, side) {
-      if (side) flushSide = fn;
-      else flushMain = fn;
+    setFlushEditor(fn, side, unsaved = noUnsaved) {
+      if (side) {
+        flushSide = fn;
+        unsavedSide = unsaved;
+      } else {
+        flushMain = fn;
+        unsavedMain = unsaved;
+      }
       set({ flushEditor: flushBoth });
+    },
+
+    async flushOrAsk() {
+      const saved = await get().flushEditor().then(
+        (r) => r !== false,
+        () => false,
+      );
+      return saved || askDiscard([unsavedMain, unsavedSide]);
     },
 
     setEditing(editing) {
