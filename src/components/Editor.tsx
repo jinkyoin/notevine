@@ -235,7 +235,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     const saver = createSaver({
       text: () => view?.state.doc.toString() ?? null,
       write: async (text, force) => {
-        const { warning, conflict } = await api.writeNote(path, text, force);
+        const { warning, conflict, moved } = await api.writeNote(path, text, force);
         if (warning && !historyWarned) {
           historyWarned = true;
           toast(tx("노트는 저장했지만 히스토리·인덱스를 갱신하지 못했습니다: {0}", warning), "error");
@@ -243,12 +243,14 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         if (conflict) {
           // Disk kept the other program's version; show it and point to our copy (NFR-REL-02).
           const { refreshTree, openNote } = useApp.getState();
-          toast(tx("다른 프로그램이 이 노트를 동시에 고쳤습니다. 내 변경은 \"{0}\"로 저장했습니다", conflict), "error", {
-            label: tx("열기"),
-            run: () => openNote(conflict),
-          });
+          // `moved`: the note was renamed or moved while this save waited; the copy is beside it.
+          const message = moved
+            ? tx("노트 이름이나 위치가 그사이 바뀌었습니다. 내 변경은 \"{0}\"로 따로 저장했습니다", conflict)
+            : tx("다른 프로그램이 이 노트를 동시에 고쳤습니다. 내 변경은 \"{0}\"로 저장했습니다", conflict);
+          toast(message, "error", { label: tx("열기"), run: () => openNote(conflict) });
           await refreshTree();
-          if (!disposed && !saver.dirty) await reload();
+          // After a move there is nothing at `path` to read back.
+          if (!moved && !disposed && !saver.dirty) await reload();
         }
         useApp.getState().noteSaved();
       },

@@ -71,6 +71,9 @@ pub struct SaveOutcome {
     /// Another program changed the file since the editor loaded it. The disk
     /// version was kept and the editor's text went to this new file (NFR-REL-02).
     pub conflict: Option<String>,
+    /// The note was renamed or moved to this path while this save waited. The editor's
+    /// text then went to a conflict copy beside it (`conflict`), not over it.
+    pub moved: Option<String>,
 }
 
 /// A note whose links a rename/move would rewrite (SCR-15).
@@ -102,6 +105,25 @@ pub struct Vault {
     /// Content hash of each note as the app last read or wrote it. A different
     /// hash on disk means someone else changed the file.
     known: Mutex<HashMap<String, String>>,
+    /// Files the app moved this session: old path → where it went. An editor save for the
+    /// old path that arrives late (it waited on the vault while a rename ran) never writes the
+    /// old file back nor over the moved one: it goes to a conflict copy beside the moved file.
+    moved_away: Mutex<HashMap<String, String>>,
+}
+
+/// Where a board save went ([`Vault::save_board`]).
+#[derive(Debug, Clone, Serialize)]
+pub struct BoardSaved {
+    /// The path written: the board's own, or a conflict copy beside the board's new path
+    /// after a rename or move.
+    pub path: String,
+    /// The board was renamed or moved while the save waited, so `path` is a copy beside it.
+    pub conflict: bool,
+}
+
+/// `p` is `dir` or inside it.
+fn under(p: &str, dir: &str) -> bool {
+    p == dir || p.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
 }
 
 pub fn content_hash(content: &str) -> String {
@@ -138,6 +160,7 @@ impl Vault {
             history,
             index,
             known: Mutex::new(HashMap::new()),
+            moved_away: Mutex::new(HashMap::new()),
         })
     }
 
@@ -290,6 +313,47 @@ impl Vault {
         self.known.lock().expect("known-hash lock poisoned")
     }
 
+    fn moved_away(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.moved_away.lock().expect("moved-path lock poisoned")
+    }
+
+    /// Where a late save for `rel` was moved to, while `rel` itself is gone and the moved
+    /// file is still there. Such a save is never written over the moved file: whether that
+    /// file is still the one the editor opened can't be told for sure, so it goes to a
+    /// conflict copy beside it.
+    fn moved_target(&self, rel: &str) -> AppResult<Option<String>> {
+        let Some(to) = self.moved_away().get(rel).cloned() else {
+            return Ok(None);
+        };
+        Ok((!self.abs(rel)?.exists() && self.abs(&to)?.is_file()).then_some(to))
+    }
+
+    /// `rel` (a file or folder) is gone: a late save must not follow anything into it, even
+    /// once a file of the same name is made there again.
+    fn forget_moved_into(&self, rel: &str) {
+        self.moved_away().retain(|_, to| !under(to, rel));
+    }
+
+    /// Remembers what a rename/move of `from` to `to` took along, before it happens.
+    fn remember_move(&self, from: &str, to: &str) {
+        let rebase = |p: &str| format!("{to}{}", &p[from.len()..]);
+        let mut moved = self.moved_away();
+        // Whatever is now at `to` is new: a late save for those paths is not for it.
+        moved.retain(|k, _| !under(k, to));
+        // Earlier moves into `from` now end at `to`.
+        for t in moved.values_mut() {
+            if under(t, from) {
+                *t = rebase(t);
+            }
+        }
+        // Only files the app read or wrote can have an editor that saves late.
+        for k in self.known().keys() {
+            if under(k, from) {
+                moved.insert(k.clone(), rebase(k));
+            }
+        }
+    }
+
     /// Writes through a temp file and rename so a crash never leaves a half-written
     /// note (NFR-REL-01).
     pub fn write_note(&self, rel: &str, content: &str) -> AppResult<()> {
@@ -302,7 +366,26 @@ impl Vault {
             let _ = fs::remove_file(&tmp);
             return Err(e.into());
         }
+        // A file now at a path something was moved from is a new one, not the moved one.
+        self.moved_away().remove(&normalize_rel(rel));
         Ok(())
+    }
+
+    /// Saves a board from its page ([`Self::save_text`]). A save that waited while the board
+    /// was renamed or moved goes to a conflict copy beside the board's new path; it never
+    /// brings the old file back nor writes over the moved one. Returns where it went.
+    pub fn save_board(&self, rel: &str, content: &str) -> AppResult<BoardSaved> {
+        let rel = normalize_rel(rel);
+        let Some(to) = self.moved_target(&rel)? else {
+            self.save_text(&rel, content)?;
+            return Ok(BoardSaved { path: rel, conflict: false });
+        };
+        let dir = parent_rel(&to).to_string();
+        let stem = file_name(&to).trim_end_matches(".canvas").to_string();
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H%M");
+        let copy = join_rel(&dir, &self.unique_name(&dir, &format!("{stem} (충돌 {stamp})"), ".canvas")?);
+        self.save_text(&copy, content)?;
+        Ok(BoardSaved { path: copy, conflict: true })
     }
 
     /// Saves a text file the app edits that is not a note (a `.canvas` board):
@@ -317,8 +400,18 @@ impl Vault {
     /// Saves a note from the editor and records a history snapshot (FR-HIS-01·02).
     /// The file write is what matters: if only the snapshot fails, the save still
     /// succeeds and the snapshot error comes back as a warning.
+    ///
+    /// The editor saves by the path it opened. A save that waited while that note was
+    /// renamed or moved goes to a conflict copy beside the note's new path (given in
+    /// `conflict`, the new path in `moved`); it never brings the old file back nor writes
+    /// over the moved note.
     pub fn save_note(&self, rel: &str, content: &str, force: bool) -> AppResult<SaveOutcome> {
-        self.save_note_from(rel, content, force, Origin::App)
+        let rel = normalize_rel(rel);
+        let Some(to) = self.moved_target(&rel)? else {
+            return self.save_note_from(&rel, content, force, Origin::App);
+        };
+        let conflict = self.conflict_copy(&to, content)?;
+        Ok(SaveOutcome { warning: None, conflict: Some(conflict), moved: Some(to) })
     }
 
     /// [`Self::save_note`], recording who wrote it.
@@ -331,7 +424,7 @@ impl Vault {
             && content_hash(&fs::read_to_string(&abs)?) != expected
         {
             let conflict = self.conflict_copy(&rel, content)?;
-            return Ok(SaveOutcome { warning: None, conflict: Some(conflict) });
+            return Ok(SaveOutcome { warning: None, conflict: Some(conflict), moved: None });
         }
         self.write_note(&rel, content)?;
         self.known().insert(rel.clone(), content_hash(content));
@@ -342,7 +435,7 @@ impl Vault {
         if let Err(e) = self.index.upsert_file(&self.root, &rel) {
             warnings.push(format!("검색 인덱스: {e}"));
         }
-        Ok(SaveOutcome { warning: (!warnings.is_empty()).then(|| warnings.join("; ")), conflict: None })
+        Ok(SaveOutcome { warning: (!warnings.is_empty()).then(|| warnings.join("; ")), conflict: None, moved: None })
     }
 
     /// Writes `content` next to `rel` as "이름 (충돌 2026-10-28 1432).md".
@@ -377,6 +470,7 @@ impl Vault {
     pub fn on_external_remove(&self, rel: &str) -> AppResult<()> {
         let rel = normalize_rel(rel);
         self.forget_known(&rel);
+        self.forget_moved_into(&rel);
         self.index.remove(&rel)
     }
 
@@ -488,6 +582,7 @@ impl Vault {
         }
         let rel = join_rel(&parent_rel, name);
         fs::create_dir_all(self.abs(&rel)?)?;
+        self.moved_away().remove(&rel);
         Ok(rel)
     }
 
@@ -592,6 +687,7 @@ impl Vault {
         let plan = if update_links { self.plan_link_updates(from, to)? } else { Vec::new() };
         let (from_abs, to_abs) = (self.abs(from)?, self.abs(to)?);
         drive::retry_locked(|| fs::rename(&from_abs, &to_abs))?;
+        self.remember_move(from, to);
         self.after_move(from, to)?;
         for (path, text, _) in plan {
             self.write_tracked(&path, &text)?;
@@ -639,6 +735,7 @@ impl Vault {
         trash::delete(&p).map_err(|e| AppError::Trash(e.to_string()))?;
         // History is kept so deleted notes can be restored (FR-HIS-07).
         self.forget_known(&rel);
+        self.forget_moved_into(&rel);
         self.index.remove(&rel)
     }
 }
@@ -827,6 +924,193 @@ mod tests {
         let versions = v.history().list("a.md").unwrap();
         assert_eq!(versions.len(), 2);
         assert_eq!(versions[0].origin, Origin::External);
+    }
+
+    /// Review P1: `rename_entry` runs off the main thread, so an autosave for the old path
+    /// can wait on the vault lock while the rename runs. It must not bring the old file back,
+    /// nor write over the renamed note: it goes to a conflict copy beside it.
+    #[test]
+    fn a_save_waiting_on_a_rename_goes_to_a_copy_beside_the_renamed_note() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "first").unwrap();
+        v.read_note("a.md").unwrap();
+        let state = std::sync::Arc::new(Mutex::new(Some(v)));
+        // The rename holds the lock, as `with_vault` does, while the editor's save comes in.
+        let guard = state.lock().unwrap();
+        let saver = {
+            let state = state.clone();
+            std::thread::spawn(move || {
+                let guard = state.lock().unwrap();
+                guard.as_ref().unwrap().save_note("a.md", "typed during rename", false).unwrap()
+            })
+        };
+        guard.as_ref().unwrap().rename("a.md", "b", true).unwrap();
+        drop(guard);
+        let out = saver.join().unwrap();
+        assert!(!dir.path().join("a.md").exists(), "the old file came back");
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "first", "the renamed note was overwritten");
+        assert_eq!(out.moved.as_deref(), Some("b.md"));
+        let conflict = out.conflict.expect("conflict copy");
+        assert!(conflict.starts_with("b (충돌 ") && conflict.ends_with(".md"), "{conflict}");
+        let v = state.lock().unwrap().take().unwrap();
+        assert_eq!(v.read_note(&conflict).unwrap(), "typed during rename");
+        assert!(v.history().list("a.md").unwrap().is_empty());
+    }
+
+    /// Rule: a late save for an old path never writes over the moved file, even right after
+    /// the move and with the moved file unchanged; every one goes to a new copy beside it.
+    #[test]
+    fn a_late_save_never_overwrites_the_moved_note() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "same").unwrap();
+        v.read_note("a.md").unwrap();
+        v.rename("a.md", "b", true).unwrap();
+        let first = v.save_note("a.md", "late 1", false).unwrap().conflict.expect("conflict copy");
+        let second = v.save_note("a.md", "late 2", false).unwrap().conflict.expect("conflict copy");
+        assert_ne!(first, second);
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "same");
+        assert_eq!(v.read_note(&first).unwrap(), "late 1");
+        assert_eq!(v.read_note(&second).unwrap(), "late 2");
+        assert!(!dir.path().join("a.md").exists());
+    }
+
+    #[test]
+    fn a_late_save_into_a_moved_folder_goes_beside_the_moved_note() {
+        let (dir, v) = vault();
+        v.create_folder("", "f").unwrap();
+        v.create_folder("", "g").unwrap();
+        v.create_note("f", Some("a"), "x").unwrap();
+        v.read_note("f/a.md").unwrap();
+        assert_eq!(v.move_to("f", "g", true).unwrap(), "g/f");
+        v.rename("g/f", "h", true).unwrap();
+        let out = v.save_note("f/a.md", "late", false).unwrap();
+        assert_eq!(out.moved.as_deref(), Some("g/h/a.md"));
+        let conflict = out.conflict.expect("conflict copy");
+        assert!(conflict.starts_with("g/h/a (충돌 "), "{conflict}");
+        assert!(!dir.path().join("f").exists());
+        assert_eq!(fs::read_to_string(dir.path().join("g/h/a.md")).unwrap(), "x");
+        assert_eq!(v.read_note(&conflict).unwrap(), "late");
+    }
+
+    #[test]
+    fn a_late_save_never_overwrites_a_renamed_note_changed_since() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "first").unwrap();
+        v.read_note("a.md").unwrap();
+        v.rename("a.md", "b", true).unwrap();
+        // the note was opened and edited under its new name before the old save arrived
+        v.read_note("b.md").unwrap();
+        v.save_note("b.md", "newer", false).unwrap();
+        let out = v.save_note("a.md", "older editor", false).unwrap();
+        let conflict = out.conflict.expect("conflict copy");
+        assert!(conflict.starts_with("b (충돌 "), "{conflict}");
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "newer");
+        assert_eq!(v.read_note(&conflict).unwrap(), "older editor");
+        assert!(!dir.path().join("a.md").exists());
+    }
+
+    #[test]
+    fn a_new_note_may_take_a_name_that_was_renamed_away() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "old").unwrap();
+        v.rename("a.md", "b", true).unwrap();
+        assert_eq!(v.create_note("", Some("a"), "new a").unwrap(), "a.md");
+        let out = v.save_note("a.md", "new a, edited", false).unwrap();
+        assert!(out.moved.is_none() && out.conflict.is_none());
+        assert_eq!(fs::read_to_string(dir.path().join("a.md")).unwrap(), "new a, edited");
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "old");
+        // even after the new one is deleted outside, a save there stays there
+        fs::remove_file(dir.path().join("a.md")).unwrap();
+        v.on_external_remove("a.md").unwrap();
+        v.save_note("a.md", "again", false).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("a.md")).unwrap(), "again");
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "old");
+        // a path nothing was moved from saves as a new file, as before
+        assert!(v.save_note("새 폴더/c.md", "c", false).unwrap().moved.is_none());
+        assert!(dir.path().join("새 폴더/c.md").is_file());
+    }
+
+    #[test]
+    fn a_late_board_save_goes_to_a_copy_beside_the_renamed_board() {
+        let (dir, v) = vault();
+        v.save_text("보드.canvas", "{}").unwrap();
+        v.rename("보드.canvas", "계획", true).unwrap();
+        let saved = v.save_board("보드.canvas", "{\"nodes\":[]}").unwrap();
+        assert!(saved.conflict, "{saved:?}");
+        assert!(saved.path.starts_with("계획 (충돌 ") && saved.path.ends_with(".canvas"), "{saved:?}");
+        assert!(!dir.path().join("보드.canvas").exists());
+        assert_eq!(fs::read_to_string(dir.path().join("계획.canvas")).unwrap(), "{}");
+        assert_eq!(fs::read_to_string(dir.path().join(&saved.path)).unwrap(), "{\"nodes\":[]}");
+    }
+
+    /// Re-review P1-2: once the note a save would follow is deleted, a file made again
+    /// under its name (even with the same text) is another note and must not be written over.
+    #[test]
+    fn a_late_save_does_not_follow_into_a_deleted_and_recreated_note() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "same").unwrap();
+        v.read_note("a.md").unwrap();
+        v.rename("a.md", "b", true).unwrap();
+        fs::remove_file(dir.path().join("b.md")).unwrap();
+        v.on_external_remove("b.md").unwrap();
+        fs::write(dir.path().join("b.md"), "same").unwrap();
+        let out = v.save_note("a.md", "late", false).unwrap();
+        assert!(out.moved.is_none() && out.conflict.is_none());
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "same");
+        assert_eq!(fs::read_to_string(dir.path().join("a.md")).unwrap(), "late");
+    }
+
+    /// The same before the watcher reports the delete: the file made again is left alone,
+    /// the late save goes to a conflict copy beside it.
+    #[test]
+    fn a_late_save_never_writes_over_a_recreated_note() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "same").unwrap();
+        v.read_note("a.md").unwrap();
+        v.rename("a.md", "b", true).unwrap();
+        fs::remove_file(dir.path().join("b.md")).unwrap();
+        fs::write(dir.path().join("b.md"), "same").unwrap();
+        let out = v.save_note("a.md", "late", false).unwrap();
+        let conflict = out.conflict.expect("conflict copy");
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "same");
+        assert_eq!(v.read_note(&conflict).unwrap(), "late");
+        assert!(!dir.path().join("a.md").exists());
+    }
+
+    #[test]
+    fn a_late_board_save_does_not_follow_into_a_removed_board() {
+        let (dir, v) = vault();
+        v.save_text("보드.canvas", "{}").unwrap();
+        v.rename("보드.canvas", "계획", true).unwrap();
+        fs::remove_file(dir.path().join("계획.canvas")).unwrap();
+        fs::write(dir.path().join("계획.canvas"), "{}").unwrap();
+        // before the watcher: a copy beside the board made again
+        let saved = v.save_board("보드.canvas", "{\"a\":1}").unwrap();
+        let copy = saved.path;
+        assert!(saved.conflict);
+        assert!(copy.starts_with("계획 (충돌 ") && copy.ends_with(".canvas"), "{copy}");
+        assert_eq!(fs::read_to_string(dir.path().join("계획.canvas")).unwrap(), "{}");
+        // after it: the late save stays on its own path
+        v.on_external_remove("계획.canvas").unwrap();
+        assert_eq!(v.save_board("보드.canvas", "{\"a\":2}").unwrap().path, "보드.canvas");
+        assert_eq!(fs::read_to_string(dir.path().join("계획.canvas")).unwrap(), "{}");
+    }
+
+    /// Re-review P1-1, not fixed here: after `a` is renamed to `b` and a new note is made as
+    /// `a`, the first editor's late save for `a.md` writes over the new note. It happened
+    /// before the rename change too (checked on 7c280c9). Both editors save by the same path
+    /// with nothing else to tell them apart, so the vault alone cannot know which one is
+    /// late; the save needs an editor token (which file it opened) from the front end.
+    #[test]
+    #[ignore = "needs an editor token from the front end (re-review P1-1)"]
+    fn a_late_save_does_not_overwrite_a_new_note_at_the_old_name() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "first").unwrap();
+        v.read_note("a.md").unwrap();
+        v.rename("a.md", "b", true).unwrap();
+        v.create_note("", Some("a"), "brand new a").unwrap();
+        let _ = v.save_note("a.md", "old editor", false).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("a.md")).unwrap(), "brand new a");
     }
 
     #[test]

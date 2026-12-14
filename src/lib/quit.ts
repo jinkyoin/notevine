@@ -1,5 +1,6 @@
 // 끝내기 전에 저장을 확인한다. 저장하지 못한 편집이 있으면 바로 끝내지 않는다:
 // 풀린 상태에서는 묻고, 잠긴 상태에서는 보류한다 (NFR-SEC-04).
+import { hasUnstoredBoards } from "./keptBoards";
 
 export interface QuitDeps {
   /** Saves the open notes; false (or a throw) means something could not be saved. */
@@ -36,4 +37,22 @@ export function createQuit(deps: QuitDeps): () => Promise<"quit" | "held" | "bus
       busy = false;
     }
   };
+}
+
+export interface QuitFlushDeps {
+  /** Saves the open notes (flushEditor). */
+  flushEditor(): Promise<boolean | void>;
+  /** Board saves on their way, a kept board's copy too (canvasSavesSettled). */
+  savesSettled(): Promise<void>;
+}
+
+/**
+ * The quit's flush: notes, then boards (FR-VLT-07). False: something would be lost, also a board
+ * kept only in memory because app data refused it (checked after the board saves settle, which
+ * may keep one).
+ */
+export async function flushBeforeQuit(d: QuitFlushDeps): Promise<boolean> {
+  const saved = await d.flushEditor();
+  await d.savesSettled();
+  return saved !== false && !hasUnstoredBoards();
 }

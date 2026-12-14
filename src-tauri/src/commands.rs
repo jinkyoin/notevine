@@ -249,7 +249,10 @@ pub fn create_folder(state: State<AppState>, parent: String, name: String) -> Ap
     with_vault(&state, |v| v.create_folder(&parent, &name))
 }
 
-#[tauri::command]
+/// Off the main thread: a rename also walks the whole folder for boards to update and moves
+/// the note's history, which in a big folder takes long enough to freeze the window. The vault
+/// stays locked for the whole rename, as on the main thread, so nothing sees it half done.
+#[tauri::command(async)]
 pub fn rename_entry(
     state: State<AppState>,
     path: String,
@@ -269,8 +272,9 @@ pub fn move_entry(
     with_vault(&state, |v| v.move_to(&path, &new_parent, update_links.unwrap_or(true)))
 }
 
-/// Notes whose links a rename would rewrite, before doing it (SCR-15).
-#[tauri::command]
+/// Notes whose links a rename would rewrite, before doing it (SCR-15). Off the main thread
+/// like `rename_entry`, which follows it.
+#[tauri::command(async)]
 pub fn preview_rename(state: State<AppState>, path: String, new_name: String) -> AppResult<Vec<LinkChange>> {
     with_vault(&state, |v| v.preview_relocate(&path, &v.rename_target(&path, &new_name)?))
 }

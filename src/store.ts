@@ -43,6 +43,8 @@ import {
 import { nextAfterClose, samePath } from "./lib/rail";
 import { dropSnapshot, keepSnapshot, takeSnapshot, type VaultSnapshot } from "./lib/vaultMemory";
 import { moveDrafts } from "./lib/drafts";
+import { canvasSavesSettled, queueCanvasSave } from "./lib/canvasSaves";
+import { saveKeptBoards } from "./lib/keptBoards";
 import { useAi } from "./aiStore";
 
 import { dateLocale, tx } from "./i18n";
@@ -780,6 +782,7 @@ export const useApp = create<AppStore>((set, get) => {
         set({ switchLocked: true, versionView: null, modal: null, quickOpen: false });
         try {
           if (!(await get().flushOrAsk())) return false;
+          await canvasSavesSettled(); // a closed board's save may still be on its way (FR-VLT-07)
           ai.stop();
           if (ai.preview?.streaming) ai.closePreview();
           // Kept even for a temporary folder until the open succeeds: a failed open stays on it.
@@ -1565,4 +1568,33 @@ export const useApp = create<AppStore>((set, get) => {
       set({ toasts: get().toasts.filter((t) => t.id !== id) });
     },
   };
+});
+
+/**
+ * Board changes kept because their note folder was closed (FR-VLT-07) are saved beside the board
+ * when that folder opens, also after a restart: they are kept in app data. In the board save
+ * queue, so a folder switch (`canvasSavesSettled`) and quit wait for the copy on its way.
+ */
+function recoverKeptBoards(root: string): Promise<void> {
+  const { toast } = useApp.getState();
+  const isOpen = () => useApp.getState().vault?.root === root;
+  return saveKeptBoards(root, {
+    isOpen,
+    create: (dir, name, text) => api.createCanvas(dir, name, text),
+    saved: async (path) => {
+      toast(tx("저장하지 못했던 캔버스 변경을 \"{0}\"로 저장했습니다", path), "info", {
+        label: tx("열기"),
+        run: () => {
+          if (isOpen()) useApp.getState().openCanvas(path);
+        },
+      });
+      if (isOpen()) await useApp.getState().refreshTree();
+    },
+    failed: (e) => toast(tx("캔버스를 저장하지 못했습니다: {0}", errorMessage(e)), "error"),
+  });
+}
+
+useApp.subscribe((s, prev) => {
+  const root = s.vault?.root;
+  if (root && root !== prev.vault?.root) void queueCanvasSave(() => recoverKeptBoards(root));
 });

@@ -75,6 +75,16 @@ export interface SaveOutcome {
   warning: string | null;
   /** Another program changed the file; the editor's text was saved to this path instead. */
   conflict: string | null;
+  /** The note was renamed or moved to this path while this save waited; the text went to the conflict copy beside it. */
+  moved: string | null;
+}
+
+/** Where a board save went (save_canvas). */
+export interface BoardSaved {
+  /** The board's own path, or a conflict copy beside its new path if it was renamed or moved while the save waited. */
+  path: string;
+  /** The board was renamed or moved while the save waited: `path` is a copy beside it. */
+  conflict: boolean;
 }
 
 export interface VaultChanged {
@@ -557,8 +567,10 @@ export const api = {
   },
   aiCancel: (requestId: string) => invoke<boolean>("ai_cancel", { requestId }),
   /** Makes an empty `.canvas` board in `dir`; returns its path. */
-  createCanvas: (dir: string, name?: string) => invoke<string>("create_canvas", { dir, name: name ?? null }),
-  saveCanvas: (path: string, content: string) => invoke<void>("save_canvas", { path, content }),
+  /** A new board; with `content`, holding it from the start (never left empty). */
+  createCanvas: (dir: string, name?: string, content?: string) =>
+    invoke<string>("create_canvas", { dir, name: name ?? null, content: content ?? null }),
+  saveCanvas: (path: string, content: string) => invoke<BoardSaved>("save_canvas", { path, content }),
   mcpStatus: () => invoke<McpStatus>("mcp_status"),
   setMcp: (g: McpGrant) => invoke<McpStatus>("set_mcp", { enabled: g.enabled, write: g.write, excluded: g.excluded }),
   deviceTrust: () => invoke<DeviceTrust>("device_trust"),
