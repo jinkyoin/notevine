@@ -8,7 +8,7 @@ import { StartScreen } from "./components/StartScreen";
 import { MainLayout } from "./components/MainLayout";
 import { Toasts } from "./components/Toasts";
 import { ConfirmDialog } from "./components/ConfirmDialog";
-import { createQuit } from "./lib/quit";
+import { createQuit, flushBeforeQuit } from "./lib/quit";
 import { canvasSavesSettled } from "./lib/canvasSaves";
 import LockGate from "./lock/LockGate";
 import { useLock, whenUnlocked } from "./lock/lockStore";
@@ -35,11 +35,7 @@ export default function App() {
     };
     const quit = createQuit({
       // Board saves still on their way, a kept board's copy too, finish before the app goes (FR-VLT-07).
-      flush: async () => {
-        const saved = await useApp.getState().flushEditor(true);
-        await canvasSavesSettled();
-        return saved;
-      },
+      flush: () => flushBeforeQuit({ flushEditor: () => useApp.getState().flushEditor(true), savesSettled: canvasSavesSettled }),
       locked: () => useLock.getState().status?.locked === true,
       // The window may be hidden in the tray; if it can't be shown the question still waits.
       confirmDiscard: async () => {

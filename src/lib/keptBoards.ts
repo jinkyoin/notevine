@@ -52,6 +52,11 @@ export function keepBoard(root: string, path: string, text: string, at = Date.no
   return "memory";
 }
 
+/** True while a kept board is only in memory: quitting now loses it, so the quit asks first. */
+export function hasUnstoredBoards(): boolean {
+  return memory.length > 0;
+}
+
 /** The folder's kept boards, oldest first. */
 export function keptBoardsOf(root: string): KeptBoard[] {
   const mine = viewKey(root, "");
