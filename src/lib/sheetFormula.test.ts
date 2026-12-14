@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateSheet, parseNumber, parseRef, shiftFormulaRows } from "./sheetFormula";
+import { deleteColumnRefs, deleteRowRefs, evaluateSheet, parseNumber, parseRef, shiftFormulaRows } from "./sheetFormula";
 
 /** Evaluates a one-cell formula placed at B2 of a small sheet (A2 is text). */
 function calc(formula: string, extra: string[][] = []) {
@@ -136,5 +136,42 @@ describe("shiftFormulaRows", () => {
     expect(shiftFormulaRows("=B1", -1)).toBe("=B1");
     const rows = [["이름", "수량", "단가", "금액"], ["x", "3", "1,200", "=B2*C2"], ["y", "2", "500", shiftFormulaRows("=B2*C2", 1)]];
     expect(evaluateSheet(rows)[2][3]).toEqual({ kind: "number", value: 1000 });
+  });
+});
+
+describe("deleteRowRefs", () => {
+  // Row indexes are 0-based (header = 0), references 1-based: deleting index 2 deletes row 3.
+  it("moves references below the deleted row up and keeps those above", () => {
+    expect(deleteRowRefs("=B4*C4", 2)).toBe("=B3*C3");
+    expect(deleteRowRefs("=B2*C2", 2)).toBe("=B2*C2");
+    expect(deleteRowRefs("=A1+B2+B4+AA10", 2)).toBe("=A1+B2+B3+AA9");
+  });
+
+  it("turns a reference to the deleted row into #참조, which evaluates to #참조", () => {
+    expect(deleteRowRefs("=C3+B4", 2)).toBe("=#참조+B3");
+    expect(deleteRowRefs("=B1*2", 0)).toBe("=#참조*2");
+    const rows = [["h", "h"], ["t", "=#참조+1"]];
+    expect(evaluateSheet(rows)[1][1]).toEqual({ kind: "error", error: "#참조" });
+  });
+
+  it("keeps the case, spaces, numbers and operators, and leaves non-formulas alone", () => {
+    expect(deleteRowRefs("= (b4 + 10) / 4", 2)).toBe("= (b3 + 10) / 4");
+    expect(deleteRowRefs("=B4*1,000.5", 2)).toBe("=B3*1,000.5");
+    expect(deleteRowRefs("B4", 2)).toBe("B4");
+    expect(deleteRowRefs("1,200", 2)).toBe("1,200");
+  });
+});
+
+describe("deleteColumnRefs", () => {
+  it("moves references right of the deleted column left and keeps those left of it", () => {
+    expect(deleteColumnRefs("=C2*D2", 1)).toBe("=B2*C2");
+    expect(deleteColumnRefs("=A2+C2", 1)).toBe("=A2+B2");
+    expect(deleteColumnRefs("=AA2+Z2", 0)).toBe("=Z2+Y2");
+    expect(deleteColumnRefs("=AB2", 26)).toBe("=AA2");
+  });
+
+  it("turns a reference to the deleted column into #참조 and keeps the rest as typed", () => {
+    expect(deleteColumnRefs("=c3*d3+b3", 1)).toBe("=b3*c3+#참조");
+    expect(deleteColumnRefs("x", 1)).toBe("x");
   });
 });

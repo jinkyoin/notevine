@@ -190,7 +190,7 @@ describe("sheet widget", () => {
     ]);
     expect(cells(v)).toHaveLength(8);
     const del = v.dom.querySelectorAll<HTMLButtonElement>("button.cm-sheet-delrow")[3];
-    expect(del.title).toBe("삭제하면 수식의 칸 참조가 어긋날 수 있습니다");
+    expect(del.title).toBe("지운 행·열을 가리키던 수식은 #참조가 됩니다");
     del.click();
     expect(v.state.doc.toString()).toBe(doc);
   });
@@ -211,6 +211,79 @@ describe("sheet widget", () => {
     again.focus();
     again.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(v.state.doc.toString()).toContain("=B4*C4");
+  });
+
+  // Reported bug: after a row was deleted, a new row got formulas pointing at another row than its own.
+  describe("formula references follow deleted rows and columns", () => {
+    const body = (v: EditorView) => {
+      const text = v.state.doc.toString();
+      const lines = text.split(NL);
+      return parseSheet(lines.slice(1, lines.lastIndexOf(FENCE)).join(NL));
+    };
+    const sheet = (...rows: string[]) => `${FENCE}sheet${NL}${rows.join(NL)}${NL}${FENCE}${NL}`;
+    const delRow = (v: EditorView, r: number) => v.dom.querySelectorAll<HTMLButtonElement>("button.cm-sheet-delrow")[r].click();
+    const delCol = (v: EditorView, c: number) => v.dom.querySelectorAll<HTMLButtonElement>("button.cm-sheet-delcol")[c].click();
+    const enterOnLastRow = (v: EditorView) => {
+      const all = cells(v);
+      const last = all[all.length - 1];
+      last.focus();
+      last.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    };
+    const priced = sheet(
+      "이름 | 수량 | 단가 | 금액",
+      "가 | 1 | 100 | =B2*C2",
+      "나 | 2 | 100 | =B3*C3",
+      "다 | 3 | 100 | =B4*C4",
+      "라 | 4 | 100 | =B5*C5",
+    );
+
+    it("deleting a middle row moves the references below it up, and a new row then refers to its own row", () => {
+      const v = mount(priced, priced.length);
+      delRow(v, 2); // 나
+      expect(body(v).map((r) => r[3])).toEqual(["금액", "=B2*C2", "=B3*C3", "=B4*C4"]);
+      expect(cells(v).map((i) => i.value).filter((_, i) => i % 4 === 3)).toEqual(["금액", "100", "300", "400"]);
+      enterOnLastRow(v);
+      expect(body(v)[4]).toEqual(["", "", "", "=B5*C5"]);
+    });
+
+    it("deleting the first data row or the last row keeps every other formula on its own row", () => {
+      const first = mount(priced, priced.length);
+      delRow(first, 1);
+      expect(body(first).map((r) => r[3])).toEqual(["금액", "=B2*C2", "=B3*C3", "=B4*C4"]);
+      enterOnLastRow(first);
+      expect(body(first)[4][3]).toBe("=B5*C5");
+      first.destroy();
+      const last = mount(priced, priced.length);
+      delRow(last, 4);
+      expect(body(last).map((r) => r[3])).toEqual(["금액", "=B2*C2", "=B3*C3", "=B4*C4"]);
+      enterOnLastRow(last);
+      expect(body(last)[4][3]).toBe("=B5*C5");
+    });
+
+    it("references above the deleted row stay; a reference to the deleted row becomes #참조", () => {
+      const raw = sheet("이름 | 값 | 누계", "가 | 1 | =B2", "나 | 2 | =C2+B3", "다 | 3 | =C3+B4", "라 | 4 | =C4+B5");
+      const v = mount(raw, raw.length);
+      delRow(v, 2); // 나: 다's =C3+B4 pointed at it
+      expect(body(v).map((r) => r[2])).toEqual(["누계", "=B2", "=#참조+B3", "=C3+B4"]);
+      expect(cells(v).map((i) => i.value).filter((_, i) => i % 3 === 2)).toEqual(["누계", "1", "#참조", "#참조"]);
+      expect(v.dom.querySelector("tr.cm-sheet-total")!.textContent).toContain("#오류");
+    });
+
+    it("deleting a column moves the references right of it left; a reference to it becomes #참조", () => {
+      const raw = sheet("이름 | 메모 | 수량 | 단가 | 금액", "가 | x | 2 | 100 | =C2*D2", "나 | y | 3 | 100 | =C3*D3+B3");
+      const v = mount(raw, raw.length);
+      delCol(v, 1); // 메모
+      expect(body(v).map((r) => r[3])).toEqual(["금액", "=B2*C2", "=B3*C3+#참조"]);
+      enterOnLastRow(v);
+      expect(body(v)[3]).toEqual(["", "", "", "=B4*C4+#참조"]);
+    });
+
+    it("deleting the row then undoing it brings the formulas back as they were", () => {
+      const v = mount(priced, priced.length);
+      delRow(v, 2);
+      undo(v);
+      expect(v.state.doc.toString()).toBe(priced);
+    });
   });
 
   it("a new row under a header-only sheet is empty (the header's cells are not copied)", () => {

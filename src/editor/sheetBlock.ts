@@ -6,7 +6,7 @@ import { type EditorState, type Extension, type Range, StateField, type Transact
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import { computeTotals, displayCell, formatNumber, parseSheet, serializeSheet } from "../lib/sheet";
-import { evaluateSheet, shiftFormulaRows, type Evaluated } from "../lib/sheetFormula";
+import { columnLetters, deleteColumnRefs, deleteRowRefs, evaluateSheet, shiftFormulaRows, type Evaluated } from "../lib/sheetFormula";
 
 import { tx } from "../i18n";
 
@@ -43,13 +43,6 @@ export function sheetEdit(state: EditorState, block: SheetBlockRange, rows: stri
   // Compare parsed content, not text: unnormalized source with the same cells is left alone.
   if (sameRows(parseSheet(state.sliceDoc(block.bodyFrom, block.bodyTo)), parseSheet(insert))) return null;
   return { changes: { from: block.bodyFrom, to: block.bodyTo, insert }, userEvent: "input.sheet" };
-}
-
-/** 0 → A, 25 → Z, 26 → AA. */
-function colName(i: number): string {
-  let s = "";
-  for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
-  return s;
 }
 
 const isFormula = (raw: string) => raw.trim().startsWith("=");
@@ -142,11 +135,11 @@ class SheetGrid {
   private render(focus?: Focus) {
     const width = this.width();
     const ev = evaluateSheet(this.rows);
-    const delTitle = tx("삭제하면 수식의 칸 참조가 어긋날 수 있습니다");
+    const delTitle = tx("지운 행·열을 가리키던 수식은 #참조가 됩니다");
     const head = el("tr");
     head.append(el("th", "cm-sheet-corner"));
     for (let c = 0; c < width; c++) {
-      const th = el("th", "cm-sheet-col", colName(c));
+      const th = el("th", "cm-sheet-col", columnLetters(c));
       if (width > 1) th.append(this.button("×", "delcol", delTitle, c));
       head.append(th);
     }
@@ -359,6 +352,8 @@ class SheetGrid {
       this.change(() => {
         this.rows.splice(i, 1);
         this.baseLen.splice(i, 1);
+        // Formulas keep pointing at the same cells: rows below move up (`=B4` → `=B3`), the deleted row is #참조.
+        this.mapFormulas((f) => deleteRowRefs(f, i));
       });
     } else if (act === "delcol" && this.width() > 1) {
       this.change(() => {
@@ -366,6 +361,16 @@ class SheetGrid {
           if (i < row.length) row.splice(i, 1);
           if (this.baseLen[r] > i) this.baseLen[r]--;
         });
+        this.mapFormulas((f) => deleteColumnRefs(f, i));
+      });
+    }
+  }
+
+  private mapFormulas(fn: (formula: string) => string) {
+    for (const row of this.rows) {
+      row.forEach((cell, c) => {
+        const t = cell.trim();
+        if (t.startsWith("=")) row[c] = fn(t);
       });
     }
   }
