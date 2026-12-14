@@ -76,6 +76,19 @@ pub struct SaveOutcome {
     pub moved: Option<String>,
 }
 
+/// One note whose links a rename/move rewrites.
+struct LinkUpdate {
+    /// Where the note is before the move.
+    before_path: String,
+    /// Where the note is after the move (differs from `before_path` for notes moved along).
+    path: String,
+    /// Its text as read when the plan was made.
+    before: String,
+    /// Its text with the links changed.
+    text: String,
+    count: usize,
+}
+
 /// A note whose links a rename/move would rewrite (SCR-15).
 #[derive(Debug, Clone, Serialize)]
 pub struct LinkChange {
@@ -674,7 +687,7 @@ impl Vault {
 
     /// Notes whose links moving `from` to `to` would change, with their new text.
     /// Paths are where those notes live after the move.
-    fn plan_link_updates(&self, from: &str, to: &str) -> AppResult<Vec<(String, String, usize)>> {
+    fn plan_link_updates(&self, from: &str, to: &str) -> AppResult<Vec<LinkUpdate>> {
         let mv = Move { from, to };
         let name_unique = is_note(from) && self.index.name_count(&title_of(from))? == 1;
         let moved = self.index.notes_under(from)?;
@@ -697,8 +710,8 @@ impl Vault {
                 rewrite_links(&content, &src, &mv, name_unique)
             };
             if count > 0 {
-                let after = if moved.contains(&src) { format!("{to}{}", &src[from.len()..]) } else { src };
-                plan.push((after, text, count));
+                let path = if moved.contains(&src) { format!("{to}{}", &src[from.len()..]) } else { src.clone() };
+                plan.push(LinkUpdate { before_path: src, path, before: content, text, count });
             }
         }
         Ok(plan)
@@ -709,28 +722,115 @@ impl Vault {
         Ok(self
             .plan_link_updates(&normalize_rel(from), &normalize_rel(to))?
             .into_iter()
-            .map(|(path, _, count)| LinkChange { title: title_of(&path), path, count })
+            .map(|u| LinkChange { title: title_of(&u.path), path: u.path, count: u.count })
             .collect())
     }
 
     /// Renames/moves `from` to `to` and, when asked, rewrites links that point at it (FR-LNK-05).
+    ///
+    /// All or nothing (P9): every note whose links change is checked before anything moves,
+    /// and if a step still fails the move and the links already rewritten are put back.
+    /// Only if putting back fails too does the error list the notes left to fix by hand.
     fn relocate(&self, from: &str, to: &str, update_links: bool) -> AppResult<String> {
         if from == to {
             return Ok(to.to_string());
         }
         let plan = if update_links { self.plan_link_updates(from, to)? } else { Vec::new() };
+        self.check_plan(&plan)?;
         let (from_abs, to_abs) = (self.abs(from)?, self.abs(to)?);
         drive::retry_locked(|| fs::rename(&from_abs, &to_abs))?;
+        let moved_before = self.moved_away().clone();
         self.remember_move(from, to);
-        self.after_move(from, to)?;
-        for (path, text, _) in plan {
-            self.write_tracked(&path, &text)?;
+        if let Err(e) = self.after_move(from, to) {
+            return Err(self.undo_relocate(from, to, moved_before, &plan, None, e));
+        }
+        for (i, u) in plan.iter().enumerate() {
+            if let Err(e) = self.write_tracked(&u.path, &u.text) {
+                return Err(self.undo_relocate(from, to, moved_before, &plan, Some(i), e));
+            }
         }
         if update_links {
             // Canvas cards follow the note too; a board that can't be read is left as it is.
             let _ = crate::canvas::retarget(self, from, to);
         }
         Ok(to.to_string())
+    }
+
+    /// Every note a rename/move would rewrite is still there and can be written.
+    fn check_plan(&self, plan: &[LinkUpdate]) -> AppResult<()> {
+        for u in plan {
+            let p = self.abs(&u.before_path)?;
+            let meta = fs::metadata(&p)?;
+            if meta.permissions().readonly() {
+                return Err(relocate_error(format!(
+                    "'{}' 노트가 읽기 전용이라 링크를 고칠 수 없어 이름을 바꾸지 않았습니다",
+                    u.before_path
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts a failed rename/move back: the file or folder first, then the links already
+    /// rewritten. `failed` is the plan entry whose write failed (the ones before it were
+    /// written); `None` when no link was written yet. Returns the error to show, naming what
+    /// is left if putting back fails too.
+    fn undo_relocate(
+        &self,
+        from: &str,
+        to: &str,
+        moved_before: HashMap<String, String>,
+        plan: &[LinkUpdate],
+        failed: Option<usize>,
+        cause: AppError,
+    ) -> AppError {
+        let (done, left) = plan.split_at(failed.unwrap_or(0));
+        let why = match failed {
+            Some(i) => format!("'{}' 노트의 링크를 고치지 못했습니다({cause})", plan[i].path),
+            None => format!("이름 바꾼 기록을 옮기지 못했습니다({cause})"),
+        };
+        let back = self
+            .abs(to)
+            .and_then(|t| Ok((t, self.abs(from)?)))
+            .and_then(|(t, f)| drive::retry_locked(|| fs::rename(&t, &f)).map_err(Into::into));
+        if let Err(e) = back {
+            // The move stays, so the links already rewritten are right; the rest are not.
+            let rest: Vec<&str> = left.iter().map(|u| u.path.as_str()).collect();
+            let rest = if rest.is_empty() {
+                String::new()
+            } else {
+                format!(" 링크를 직접 고칠 노트: {}", rest.join(", "))
+            };
+            return relocate_error(format!("'{to}'(으)로 옮겼지만 {why}. 되돌리지도 못했습니다({e}).{rest}"));
+        }
+        // The DB records follow back; the files are what matter, so a failure here is only
+        // a stale index or history path until the next rescan.
+        let _ = self.after_move(to, from);
+        *self.moved_away() = moved_before;
+        let mut not_restored = Vec::new();
+        for u in done.iter().rev() {
+            if self.restore_text(&u.before_path, &u.text, &u.before).is_err() {
+                not_restored.push(u.before_path.as_str());
+            }
+        }
+        if not_restored.is_empty() {
+            relocate_error(format!("{why}. 이름 변경을 되돌렸습니다"))
+        } else {
+            relocate_error(format!(
+                "{why}. 이름 변경을 되돌렸지만 다음 노트의 링크는 되돌리지 못했습니다: {}",
+                not_restored.join(", ")
+            ))
+        }
+    }
+
+    /// Writes `before` back over `rel` if it still holds `written` (what the app wrote).
+    fn restore_text(&self, rel: &str, written: &str, before: &str) -> AppResult<()> {
+        if !self.replace_note(rel, before, Some(&content_hash(written)))? {
+            return Err(relocate_error(format!("'{rel}' 노트가 그사이 바뀌었습니다")));
+        }
+        self.known().insert(rel.to_string(), content_hash(before));
+        self.history.record(rel, before, Origin::App, true)?;
+        self.index.upsert_file(&self.root, rel)
     }
 
     /// Writes a note on the app's behalf (not from the editor) and keeps history,
@@ -772,6 +872,10 @@ impl Vault {
         self.forget_moved_into(&rel);
         self.index.remove(&rel)
     }
+}
+
+fn relocate_error(msg: String) -> AppError {
+    AppError::Io(std::io::Error::other(msg))
 }
 
 /// Hash of the file at `p` as [`content_hash`] gives it, or `None` when there is no file.
@@ -1238,6 +1342,58 @@ mod tests {
             "[[회의록 1027|어제]] [자료](../30%20조사자료/회의록%201027.md)"
         );
         assert_eq!(v.backlinks("30 조사자료/회의록 1027.md").unwrap().len(), 2);
+    }
+
+    fn set_readonly(p: &Path, on: bool) {
+        let mut perm = fs::metadata(p).unwrap().permissions();
+        perm.set_readonly(on);
+        fs::set_permissions(p, perm).unwrap();
+    }
+
+    #[test]
+    fn a_rename_whose_links_cannot_all_be_fixed_does_not_start() {
+        // A note that links to it can't be written: nothing moves and no link changes (P9).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 비").unwrap();
+        v.create_note("", Some("d"), "[[a]] 디").unwrap();
+        set_readonly(&dir.path().join("d.md"), true);
+        let r = v.rename("a.md", "c", true);
+        set_readonly(&dir.path().join("d.md"), false);
+        assert!(r.is_err());
+        assert!(dir.path().join("a.md").is_file());
+        assert!(!dir.path().join("c.md").exists());
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "[[a]] 비");
+        assert_eq!(fs::read_to_string(dir.path().join("d.md")).unwrap(), "[[a]] 디");
+        assert!(v.index().has("a.md").unwrap());
+    }
+
+    #[test]
+    fn a_rename_that_fails_halfway_is_undone() {
+        // The second link fix fails after the first was written: the rename and the first
+        // fix are undone, so no note is left with half its links changed (P9).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 비").unwrap();
+        v.create_note("", Some("d"), "[[a]] 디").unwrap();
+        let d = dir.path().join("d.md");
+        let d2 = d.clone();
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || set_readonly(&d2, true)));
+        let r = v.rename("a.md", "c", true);
+        set_readonly(&d, false);
+        let msg = r.unwrap_err().to_string();
+        assert!(msg.contains("d.md"), "{msg}");
+        assert!(dir.path().join("a.md").is_file());
+        assert!(!dir.path().join("c.md").exists());
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "[[a]] 비");
+        assert_eq!(fs::read_to_string(&d).unwrap(), "[[a]] 디");
+        assert!(v.index().has("a.md").unwrap());
+        assert!(!v.index().has("c.md").unwrap());
+        assert_eq!(v.history().list("a.md").unwrap().len(), 1);
+        assert_eq!(v.backlinks("a.md").unwrap().len(), 2);
+        // Once the problem is gone the rename goes through.
+        assert_eq!(v.rename("a.md", "c", true).unwrap(), "c.md");
+        assert_eq!(fs::read_to_string(&d).unwrap(), "[[c]] 디");
     }
 
     #[test]
