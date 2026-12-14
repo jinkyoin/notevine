@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dropDraft, draftToOffer, keepDraft, moveDrafts, nextGen, pruneDrafts } from "./drafts";
+import { dropDraft, dropExtraDraft, draftToOffer, extraDrafts, keepDraft, moveDrafts, nextGen, pruneDrafts, retryDraftMoves } from "./drafts";
 
 describe("drafts of edits that could not be saved", () => {
   afterEach(() => {
@@ -56,8 +56,8 @@ describe("drafts of edits that could not be saved", () => {
     keepDraft("C:\\A", "d/y.md", "와이", 1, 1);
     keepDraft("C:\\A", "dz.md", "그대로", 1, 1);
     keepDraft("C:\\B", "x.md", "다른 폴더", 1, 1);
-    moveDrafts("c:/a", "x.md", "새.md");
-    moveDrafts("C:\\A", "d", "e/d");
+    expect(moveDrafts("c:/a", "x.md", "새.md")).toEqual({ failed: [] });
+    expect(moveDrafts("C:\\A", "d", "e/d")).toEqual({ failed: [] });
     expect(draftToOffer("C:\\A", "x.md", "")).toBeNull();
     expect(draftToOffer("C:\\A", "새.md", "")?.text).toBe("엑스");
     expect(draftToOffer("C:\\A", "e/d/y.md", "")?.text).toBe("와이");
@@ -77,5 +77,67 @@ describe("drafts of edits that could not be saved", () => {
     const a = nextGen();
     const b = nextGen();
     expect(b).toBeGreaterThan(a);
+  });
+
+  it("keeps the draft where it was when the move cannot be written, and moves it on a later run", () => {
+    keepDraft("C:\\A", "x.md", "엑스", 1, 1);
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    expect(moveDrafts("C:\\A", "x.md", "새.md")).toEqual({ failed: ["x.md"] });
+    expect(draftToOffer("C:\\A", "x.md", "")?.text).toBe("엑스");
+    expect(draftToOffer("C:\\A", "새.md", "")).toBeNull();
+    setItem.mockRestore();
+    // The failed move is remembered (here: storage was full, so retried from what the caller passes on).
+    retryDraftMoves([{ root: "C:\\A", from: "x.md", to: "새.md" }]);
+    expect(draftToOffer("C:\\A", "x.md", "")).toBeNull();
+    expect(draftToOffer("C:\\A", "새.md", "")?.text).toBe("엑스");
+  });
+
+  it("remembers a failed move and retries it on the next run", () => {
+    keepDraft("C:\\A", "x.md", "엑스", 1, 1);
+    const real = Storage.prototype.setItem;
+    // Only the draft's new place fails; the small note about the move can be written.
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k.includes("새.md") && k.startsWith("notevine.draft:")) throw new DOMException("full", "QuotaExceededError");
+      real.call(this, k, v);
+    });
+    expect(moveDrafts("C:\\A", "x.md", "새.md").failed).toEqual(["x.md"]);
+    setItem.mockRestore();
+    retryDraftMoves();
+    expect(draftToOffer("C:\\A", "새.md", "")?.text).toBe("엑스");
+    expect(draftToOffer("C:\\A", "x.md", "")).toBeNull();
+  });
+
+  it("keeps both drafts when the note moves onto a name that has one", () => {
+    keepDraft("C:\\A", "a.md", "에이", 1, 1);
+    keepDraft("C:\\A", "b.md", "지운 비의 글", 9, 2);
+    expect(moveDrafts("C:\\A", "a.md", "b.md")).toEqual({ failed: [] });
+    expect(draftToOffer("C:\\A", "b.md", "")?.text).toBe("지운 비의 글");
+    const extra = extraDrafts("C:\\A", "b.md");
+    expect(extra.map((e) => e.draft.text)).toEqual(["에이"]);
+    expect(draftToOffer("C:\\A", "a.md", "")).toBeNull();
+    // A second one onto the same name is kept too, and extras move with their note.
+    keepDraft("C:\\A", "c.md", "씨", 1, 3);
+    moveDrafts("C:\\A", "c.md", "b.md");
+    moveDrafts("C:\\A", "b.md", "d/b.md");
+    expect(draftToOffer("C:\\A", "d/b.md", "")?.text).toBe("지운 비의 글");
+    expect(extraDrafts("C:\\A", "d/b.md").map((e) => e.draft.text).sort()).toEqual(["씨", "에이"]);
+    dropExtraDraft(extraDrafts("C:\\A", "d/b.md")[0].key);
+    expect(extraDrafts("C:\\A", "d/b.md")).toHaveLength(1);
+  });
+
+  it("a remembered move follows the note when it moves again before the retry", () => {
+    keepDraft("C:\\A", "x.md", "엑스", 1, 1);
+    const real = Storage.prototype.setItem;
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k.includes("y.md") && k.startsWith("notevine.draft:")) throw new DOMException("full", "QuotaExceededError");
+      real.call(this, k, v);
+    });
+    moveDrafts("C:\\A", "x.md", "y.md");
+    setItem.mockRestore();
+    moveDrafts("C:\\A", "y.md", "z.md"); // the note moves on; its draft is still under x.md
+    retryDraftMoves();
+    expect(draftToOffer("C:\\A", "z.md", "")?.text).toBe("엑스");
   });
 });

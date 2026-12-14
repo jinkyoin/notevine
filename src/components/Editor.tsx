@@ -23,7 +23,7 @@ import { colorSpans } from "../editor/colors";
 import { koDate } from "../editor/koDate";
 import { toggleTask } from "../lib/renderNote";
 import { viewKey } from "../lib/vaultMemory";
-import { draftToOffer, dropDraft, keepDraft, pruneDrafts, type Draft } from "../lib/drafts";
+import { draftToOffer, dropDraft, dropExtraDraft, extraDrafts, keepDraft, pruneDrafts, retryDraftMoves, type Draft } from "../lib/drafts";
 import { createSaver } from "../lib/noteSaver";
 import { switchGuard } from "../editor/switchGuard";
 import { installNoteZoom, onNoteZoom } from "../lib/noteZoom";
@@ -470,10 +470,10 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         });
         if (!draftsPruned) {
           draftsPruned = true;
+          retryDraftMoves(); // drafts that could not follow a renamed note last time
           pruneDrafts(); // note text does not stay in app data for ever
         }
-        const draft = draftToOffer(root, path, text);
-        if (draft) void offerDraft(draft);
+        void offerKept(draftToOffer(root, path, text));
         // A new note opens with its name being typed in the tree; don't steal that focus.
         // Nor after a click in the file tree: the keyboard stays there (Delete on the row).
         const inTree = document.activeElement?.closest(".tree") != null;
@@ -499,6 +499,40 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       view.dispatch({ changes: minimalChange(cur, draft.text), userEvent: "input.restore" });
       // Kept until a write of the restored text lands: a failed save must not lose it again.
       saver.restored();
+    };
+
+    /** A text kept for another note that met this one when a note moved onto its name: out as its own note. */
+    const offerExtra = async (key: string, draft: Draft) => {
+      const out = await useApp
+        .getState()
+        .ask(
+          tx("저장하지 못한 글"),
+          tx(
+            "이 노트로 옮겨 온, 저장하지 못하고 따로 보관한 글이 하나 더 있습니다 ({0}). 새 노트로 꺼낼까요?\n\n취소하면 그대로 두고 다음에 이 노트를 열 때 다시 묻습니다.",
+            new Date(draft.at).toLocaleString(dateLocale()),
+          ),
+          tx("새 노트로 꺼내기"),
+        );
+      if (!out || disposed) return;
+      const slash = path.lastIndexOf("/");
+      const stamp = new Date(draft.at).toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
+      try {
+        const made = await api.createNote(slash < 0 ? "" : path.slice(0, slash), `${tx("{0} (보관한 글)", noteTitle(path))} ${stamp}`, draft.text);
+        dropExtraDraft(key);
+        await useApp.getState().refreshTree();
+        toast(tx("보관한 글을 새 노트로 꺼냈습니다: {0}", made), "info", { label: tx("열기"), run: () => useApp.getState().openNote(made) });
+      } catch (e) {
+        toast(tx("보관한 글을 새 노트로 꺼내지 못했습니다: {0}", errorMessage(e)), "error");
+      }
+    };
+
+    /** On opening: this note's kept text, then any others kept beside it, one question at a time. */
+    const offerKept = async (draft: Draft | null) => {
+      if (draft) await offerDraft(draft);
+      for (const e of extraDrafts(root, path)) {
+        if (disposed) return;
+        await offerExtra(e.key, e.draft);
+      }
     };
 
     setFlushEditor((force) => save(force), side, {

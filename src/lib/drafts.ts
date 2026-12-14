@@ -81,22 +81,131 @@ export function draftToOffer(root: string, path: string, diskText: string): Draf
   return draft;
 }
 
-/** A note or folder was renamed or moved: its drafts (those below a folder too) follow it. */
-export function moveDrafts(root: string, from: string, to: string): void {
+/**
+ * More texts kept for one note, beside its draft: ones that met it there when a note or folder was
+ * moved onto its name. Each is kept apart (never merged or replaced) and offered on its own.
+ */
+const EXTRA = "\n~";
+const extraKey = (main: string, n: number) => main + EXTRA + n;
+
+/** A note's extra kept texts (see EXTRA), oldest edit first. */
+export function extraDrafts(root: string, path: string): { key: string; draft: Draft }[] {
+  const main = keyOf(root, path);
+  return draftKeys()
+    .filter((k) => k.startsWith(main + EXTRA))
+    .map((key) => ({ key, draft: read(key) }))
+    .filter((e): e is { key: string; draft: Draft } => !!e.draft)
+    .sort((a, b) => a.draft.gen - b.draft.gen);
+}
+
+export function dropExtraDraft(key: string): void {
+  if (!key.startsWith(PREFIX) || !key.includes(EXTRA)) return;
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // stays, offered again
+  }
+}
+
+/** Writes `raw` under `key` and reads it back: true only when it is really there. */
+function writeChecked(key: string, raw: string): boolean {
+  try {
+    localStorage.setItem(key, raw);
+    return localStorage.getItem(key) === raw;
+  } catch {
+    return false;
+  }
+}
+
+/** Moves that could not be finished, retried on the next run (retryDraftMoves). */
+const MOVES_KEY = "notevine.draft-moves";
+export interface DraftMove {
+  root: string;
+  from: string;
+  to: string;
+}
+
+function pendingMoves(): DraftMove[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(MOVES_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((m) => m && typeof m.root === "string" && typeof m.from === "string" && typeof m.to === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function setPendingMoves(moves: DraftMove[]): void {
+  try {
+    if (moves.length) localStorage.setItem(MOVES_KEY, JSON.stringify(moves));
+    else localStorage.removeItem(MOVES_KEY);
+  } catch {
+    // not remembered: the caller was told the move failed
+  }
+}
+
+/**
+ * A note or folder was renamed or moved: its drafts (those below a folder too) follow it. Each one is
+ * written at its new place and checked before the old one goes, so a failed write loses nothing: the
+ * draft stays under the old name, the move is remembered for the next run, and `failed` names it.
+ * A draft already at the new place is never replaced: the moved one is kept beside it (extraDrafts).
+ */
+export function moveDrafts(root: string, from: string, to: string): { failed: string[] } {
   const base = keyOf(root, "");
+  const failed: string[] = [];
+  // A move still to be retried into what moves now goes to the new place instead.
+  const waiting = pendingMoves();
+  const followed = waiting.map((m) => (viewKey(m.root, "") === viewKey(root, "") ? { ...m, to: remapPath(m.to, from, to) } : m));
+  if (JSON.stringify(followed) !== JSON.stringify(waiting)) setPendingMoves(followed);
   for (const key of draftKeys()) {
     if (!key.startsWith(base)) continue;
-    const path = key.slice(base.length);
+    const rest = key.slice(base.length);
+    const cut = rest.indexOf(EXTRA);
+    const path = cut < 0 ? rest : rest.slice(0, cut);
     const next = remapPath(path, from, to);
     if (next === path) continue;
-    const d = read(key);
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem(key);
+    } catch {
+      raw = null;
+    }
+    if (raw === null) continue;
+    const main = base + next;
+    let target = main;
+    let taken = cut >= 0;
+    try {
+      taken = taken || localStorage.getItem(main) !== null;
+    } catch {
+      taken = true;
+    }
+    if (taken) {
+      let n = 1;
+      try {
+        while (localStorage.getItem(extraKey(main, n)) !== null) n++;
+      } catch {
+        // tried below; a failed write is reported
+      }
+      target = extraKey(main, n);
+    }
+    if (!writeChecked(target, raw)) {
+      failed.push(path);
+      continue;
+    }
     try {
       localStorage.removeItem(key);
-      if (d) localStorage.setItem(base + next, JSON.stringify(d));
     } catch {
-      // left under the old name: offered if a note comes back there
+      // both places hold it: the new one is offered there, the old one where the note was
     }
   }
+  if (failed.length) setPendingMoves([...pendingMoves(), { root, from, to }]);
+  return { failed };
+}
+
+/** Finishes moves that failed before (remembered ones, or those given). Run once a run. */
+export function retryDraftMoves(moves: DraftMove[] = pendingMoves()): void {
+  if (!moves.length) return;
+  setPendingMoves([]);
+  for (const m of moves) moveDrafts(m.root, m.from, m.to); // a move failing again is remembered again
 }
 
 /** Drops drafts kept longer than `maxAge` ago: note text should not stay in app data for ever. */

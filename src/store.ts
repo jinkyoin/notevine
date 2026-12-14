@@ -504,7 +504,10 @@ export const useApp = create<AppStore>((set, get) => {
   async function afterRelocate(from: string, to: string) {
     // Text kept aside for a note (or the notes of a folder) follows it.
     const root = get().vault?.root;
-    if (root) moveDrafts(root, from, to);
+    const stuck = root ? moveDrafts(root, from, to).failed : [];
+    if (stuck.length) {
+      get().toast(tx("따로 보관한 글 {0}개를 새 위치로 옮기지 못해 옛 이름에 그대로 두었습니다. 다음 실행 때 다시 옮깁니다", stuck.length), "error");
+    }
     // Set the new paths before the tree refresh so they aren't reported as deleted.
     if (get().tabs.length || get().openPath) applyTabs(remapTabs(tabState(), (p) => remapPath(p, from, to)));
     // Folders that were open stay open under their new path.

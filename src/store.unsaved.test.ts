@@ -259,6 +259,22 @@ describe("leaving a note whose edits could not be saved", () => {
     localStorage.clear();
   });
 
+  it("tells when a kept text could not follow a rename, and keeps it under the old name", async () => {
+    vi.spyOn(api, "renameEntry").mockResolvedValue("새.md");
+    vi.spyOn(api, "listTree").mockResolvedValue(["새.md", "b.md"].map(note));
+    useApp.setState({ config: { ...DEFAULT_CONFIG, update_links_on_rename: false } });
+    keepDraft("D:/v", "a.md", "보관한 글", 1);
+    const real = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, k: string, v: string) {
+      if (k.startsWith("notevine.draft:") && k.includes("새.md")) throw new DOMException("full", "QuotaExceededError");
+      real.call(this, k, v);
+    });
+    await useApp.getState().rename("a.md", "새");
+    expect(draftToOffer("D:/v", "a.md", "")?.text).toBe("보관한 글");
+    expect(useApp.getState().toasts.slice(-1)[0]).toMatchObject({ kind: "error" });
+    localStorage.clear();
+  });
+
   it("closing the shown folder on the rail, cancelled, leaves the rail and asks once", async () => {
     const remove = vi.spyOn(api, "railRemove").mockResolvedValue({ entries: [], active: null });
     const open = vi.spyOn(api, "openVault").mockResolvedValue(info("D:/w"));
