@@ -109,6 +109,10 @@ pub struct Vault {
     /// old path that arrives late (it waited on the vault while a rename ran) never writes the
     /// old file back nor over the moved one: it goes to a conflict copy beside the moved file.
     moved_away: Mutex<HashMap<String, String>>,
+    /// Runs once between writing a note's temp file and putting it in place: tests use it
+    /// to play another program writing the note at that moment.
+    #[cfg(test)]
+    before_replace: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// Where a board save went ([`Vault::save_board`]).
@@ -161,6 +165,8 @@ impl Vault {
             index,
             known: Mutex::new(HashMap::new()),
             moved_away: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            before_replace: Mutex::new(None),
         })
     }
 
@@ -357,15 +363,36 @@ impl Vault {
     /// Writes through a temp file and rename so a crash never leaves a half-written
     /// note (NFR-REL-01).
     pub fn write_note(&self, rel: &str, content: &str) -> AppResult<()> {
+        self.replace_note(rel, content, None).map(|_| ())
+    }
+
+    /// [`Self::write_note`]. With `expected`, the file on disk is checked again right before
+    /// the new text takes its place, and left alone (returning false) if its hash is no longer
+    /// `expected`: another program wrote it meanwhile (P14).
+    fn replace_note(&self, rel: &str, content: &str, expected: Option<&str>) -> AppResult<bool> {
         let p = self.abs(rel)?;
         let dir = p.parent().ok_or_else(|| AppError::OutsideVault(rel.to_string()))?;
         fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!(".{}.notevine-tmp", file_name(&normalize_rel(rel))));
+        // Its own temp file, so the app and the MCP server saving the same note never share
+        // one, and nothing left at a temp name blocks the save (P14).
+        let tmp = dir.join(temp_name(file_name(&normalize_rel(rel))));
         // The text reaches the disk before the rename makes it the note, so a power cut
         // right after a save leaves the old or the new text, never an empty file (P8).
         if let Err(e) = drive::retry_locked(|| write_synced(&tmp, content.as_bytes())) {
             let _ = fs::remove_file(&tmp);
             return Err(e.into());
+        }
+        #[cfg(test)]
+        if let Some(f) = self.before_replace.lock().unwrap().take() {
+            f();
+        }
+        let changed = match expected {
+            Some(expected) => disk_hash(&p).map(|h| h.is_some_and(|h| h != expected)),
+            None => Ok(false),
+        };
+        if !matches!(changed, Ok(false)) {
+            let _ = fs::remove_file(&tmp);
+            return changed.map(|_| false).map_err(Into::into);
         }
         if let Err(e) = drive::retry_locked(|| fs::rename(&tmp, &p)) {
             let _ = fs::remove_file(&tmp);
@@ -373,7 +400,7 @@ impl Vault {
         }
         // A file now at a path something was moved from is a new one, not the moved one.
         self.moved_away().remove(&normalize_rel(rel));
-        Ok(())
+        Ok(true)
     }
 
     /// Saves a board from its page ([`Self::save_text`]). A save that waited while the board
@@ -424,14 +451,16 @@ impl Vault {
         let rel = normalize_rel(rel);
         let abs = self.abs(&rel)?;
         let expected = self.known().get(&rel).cloned();
-        if let Some(expected) = expected
-            && abs.is_file()
-            && content_hash(&fs::read_to_string(&abs)?) != expected
-        {
+        let changed = match &expected {
+            Some(expected) => disk_hash(&abs)?.is_some_and(|h| h != *expected),
+            None => false,
+        };
+        // Checked once before writing and once more right before the new text takes the
+        // file's place (`replace_note`), so an outside change in between is kept too.
+        if changed || !self.replace_note(&rel, content, expected.as_deref())? {
             let conflict = self.conflict_copy(&rel, content)?;
             return Ok(SaveOutcome { warning: None, conflict: Some(conflict), moved: None });
         }
-        self.write_note(&rel, content)?;
         self.known().insert(rel.clone(), content_hash(content));
         let mut warnings = Vec::new();
         if let Err(e) = self.history.record(&rel, content, origin, force) {
@@ -745,6 +774,28 @@ impl Vault {
     }
 }
 
+/// Hash of the file at `p` as [`content_hash`] gives it, or `None` when there is no file.
+fn disk_hash(p: &Path) -> std::io::Result<Option<String>> {
+    if !p.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(blake3::hash(&fs::read(p)?).to_hex().to_string()))
+}
+
+/// A temp file name for writing `name` that no other save uses: hidden (dot first), ending
+/// in `.notevine-tmp`, with this process's id and a random part.
+pub(crate) fn temp_name(name: &str) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    // Each RandomState is seeded randomly by the standard library; the counter and the clock
+    // make two names in the same process differ even so.
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(SEQ.fetch_add(1, Ordering::Relaxed));
+    h.write_u128(std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    format!(".{name}.{}-{:016x}.notevine-tmp", std::process::id(), h.finish())
+}
+
 /// Writes `bytes` to `path` and flushes them to the disk before returning.
 fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -865,6 +916,37 @@ mod tests {
         assert_eq!(v.read_note("일지/오늘.md").unwrap(), "바뀜");
         let left: Vec<_> = fs::read_dir(dir.path().join("일지")).unwrap().collect();
         assert_eq!(left.len(), 1);
+    }
+
+    #[test]
+    fn a_leftover_temp_entry_does_not_block_saving() {
+        // Another process (the MCP server) or an earlier crash may have left something at
+        // the temp name: each save takes its own temp file (P14).
+        let (dir, v) = vault();
+        fs::create_dir(dir.path().join(".a.md.notevine-tmp")).unwrap();
+        v.save_note("a.md", "x", false).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("a.md")).unwrap(), "x");
+        let left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".notevine-tmp") && n != ".a.md.notevine-tmp")
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn an_outside_edit_while_saving_is_kept() {
+        // Another program writes the note after the conflict check but before the new text
+        // is put in place: its text stays and the editor's goes to a conflict copy (P14).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "처음").unwrap();
+        v.read_note("a.md").unwrap();
+        let file = dir.path().join("a.md");
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || fs::write(file, "밖에서 고침").unwrap()));
+        let out = v.save_note("a.md", "내 글", false).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("a.md")).unwrap(), "밖에서 고침");
+        let copy = out.conflict.expect("conflict copy");
+        assert_eq!(fs::read_to_string(dir.path().join(&copy)).unwrap(), "내 글");
     }
 
     #[test]
