@@ -249,6 +249,8 @@
  "노트는 저장했지만 히스토리·인덱스를 갱신하지 못했습니다: {0}": "The note was saved, but its history or index could not be updated: {0}",
  "다른 프로그램이 이 노트를 동시에 고쳤습니다. 내 변경은 \"{0}\"로 저장했습니다": "Another program changed this note at the same time. Your changes were saved as \"{0}\"",
  "캔버스가 그사이 다른 곳에서 바뀌었습니다. 내 변경은 \"{0}\"로 저장했습니다": "The board was changed elsewhere in the meantime. Your changes were saved as \"{0}\"",
+ "캔버스가 그사이 다른 곳에서 바뀌었습니다. 내 변경은 \"{0}\" 폴더의 \"{1}\"로 저장했습니다": "The board was changed elsewhere in the meantime. Your changes were saved as \"{1}\" in the folder \"{0}\"",
+ "노트 폴더가 바뀌었습니다": "The note folder changed",
  "노트를 다시 읽지 못했습니다: {0}": "Could not reload the note: {0}",
  "첨부 파일을 찾을 수 없음: {0}": "Attachment not found: {0}",
  "블록 ID를 넣지 못했습니다": "Could not add the block ID",

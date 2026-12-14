@@ -118,6 +118,9 @@ struct Moved {
     /// The moved file's modified time, to tell it from a file made again under its name with
     /// the same text. A rename keeps it; any write changes it. See [`file_stamp`].
     stamp: Option<std::time::SystemTime>,
+    /// When the move (or the last late save that followed it) ended. Past [`ALIAS_TTL`] a late
+    /// save no longer writes over the moved file but goes to a conflict copy beside it.
+    at: std::time::Instant,
 }
 
 /// Where a board save went ([`Vault::save_board`]).
@@ -142,6 +145,19 @@ fn under(p: &str, dir: &str) -> bool {
 fn file_stamp(abs: &Path) -> Option<std::time::SystemTime> {
     fs::metadata(abs).and_then(|m| m.modified()).ok()
 }
+
+/// How long after a move a late save for the old path may still write over the moved file.
+///
+/// A late save is one the page sent before the rename's answer reached it: it waits on the
+/// vault lock and runs right after the rename, within milliseconds; the store moves its tabs
+/// and editors to the new path as soon as the answer arrives (`afterRelocate`). The slowest
+/// one still possible is an editor save timed before that and run after it: the longest
+/// autosave delay the settings offer is 5 s (`autosave_ms`, default 1 s; a board waits
+/// 0.4 s), and an editor's saves run one after another. 10 s covers that with room for a
+/// busy machine. The clock starts when the move is done (link rewriting can take a while).
+/// After it, a save for the old path is not sure to be for the moved file, which could have
+/// been deleted and made again unseen, so it is kept in a conflict copy instead.
+pub const ALIAS_TTL: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub fn content_hash(content: &str) -> String {
     blake3::hash(content.as_bytes()).to_hex().to_string()
@@ -343,10 +359,14 @@ impl Vault {
         Ok((!self.abs(rel)?.exists() && self.abs(&m.to)?.is_file()).then_some(m))
     }
 
-    /// Whether the moved file still holds what it held when it moved (or since a late save
-    /// went to it). Otherwise a late save must not write over it.
-    /// The same file, too: a file made again there with the same text is not the moved one.
-    fn unchanged_since_move(&self, m: &Moved) -> AppResult<bool> {
+    /// Whether a late save may write over the moved file: the move is recent ([`ALIAS_TTL`])
+    /// and the file still holds what it held when it moved (or since a late save went to
+    /// it), with the same modified time (a file made again there with the same text is not
+    /// the moved one). When unsure, the save goes to a conflict copy instead.
+    fn sure_it_is_the_moved_file(&self, m: &Moved) -> AppResult<bool> {
+        if m.at.elapsed() > ALIAS_TTL {
+            return Ok(false);
+        }
         let abs = self.abs(&m.to)?;
         Ok(m.stamp.is_some() && file_stamp(&abs) == m.stamp && content_hash(&fs::read_to_string(&abs)?) == m.hash)
     }
@@ -356,6 +376,23 @@ impl Vault {
         if let Some(m) = moved.get_mut(old) {
             m.hash = content_hash(content);
             m.stamp = self.abs(&m.to).ok().and_then(|abs| file_stamp(&abs));
+            m.at = std::time::Instant::now();
+        }
+    }
+
+    /// The move into `to` is done: a late save's time ([`ALIAS_TTL`]) counts from now.
+    fn moves_done(&self, to: &str) {
+        let now = std::time::Instant::now();
+        for m in self.moved_away().values_mut().filter(|m| under(&m.to, to)) {
+            m.at = now;
+        }
+    }
+
+    /// Makes every move this session older by `by`, as if that much time had passed.
+    #[cfg(test)]
+    fn age_moves(&self, by: std::time::Duration) {
+        for m in self.moved_away().values_mut() {
+            m.at = m.at.checked_sub(by).expect("clock too early to go back");
         }
     }
 
@@ -382,7 +419,7 @@ impl Vault {
             if under(k, from) {
                 let to = rebase(k);
                 let stamp = self.abs(&to).ok().and_then(|abs| file_stamp(&abs));
-                moved.insert(k.clone(), Moved { to, hash: hash.clone(), stamp });
+                moved.insert(k.clone(), Moved { to, hash: hash.clone(), stamp, at: std::time::Instant::now() });
             }
         }
     }
@@ -412,7 +449,7 @@ impl Vault {
             self.save_text(&rel, content)?;
             return Ok(BoardSaved { path: rel, conflict: false });
         };
-        if !self.unchanged_since_move(&m)? {
+        if !self.sure_it_is_the_moved_file(&m)? {
             // Changed under its new name since: keep both, like a note's conflict copy.
             let dir = parent_rel(&m.to).to_string();
             let stem = file_name(&m.to).trim_end_matches(".canvas").to_string();
@@ -447,7 +484,7 @@ impl Vault {
         let Some(m) = self.moved_target(&rel)? else {
             return self.save_note_from(&rel, content, force, Origin::App);
         };
-        if !self.unchanged_since_move(&m)? {
+        if !self.sure_it_is_the_moved_file(&m)? {
             let conflict = self.conflict_copy(&m.to, content)?;
             return Ok(SaveOutcome { warning: None, conflict: Some(conflict), moved: Some(m.to) });
         }
@@ -511,6 +548,13 @@ impl Vault {
         self.history.record(&rel, &content, Origin::External, false)?;
         self.index.upsert_file(&self.root, &rel)?;
         Ok(true)
+    }
+
+    /// Another program made a file at `rel` (the watcher saw it created, not renamed there):
+    /// it is not a file the app moved there, so a late save must not follow into it, even
+    /// when its text and modified time match the moved file's.
+    pub fn on_external_create(&self, rel: &str) {
+        self.forget_moved_into(&normalize_rel(rel));
     }
 
     /// Handles a note or folder removed by another program.
@@ -743,6 +787,7 @@ impl Vault {
             // Canvas cards follow the note too; a board that can't be read is left as it is.
             let _ = crate::canvas::retarget(self, from, to);
         }
+        self.moves_done(to);
         Ok(to.to_string())
     }
 
@@ -1126,6 +1171,89 @@ mod tests {
         v.on_external_remove("계획.canvas").unwrap();
         assert_eq!(v.save_board("보드.canvas", "{\"a\":2}").unwrap().path, "보드.canvas");
         assert_eq!(fs::read_to_string(dir.path().join("계획.canvas")).unwrap(), "{}");
+    }
+
+    /// Re-review (07240a5) P2: the moved file is deleted and made again with the same text,
+    /// and its modified time set back to the moved one's, before the watcher reports the
+    /// delete. Time and text alone match; the watcher's create event for it must end the
+    /// alias, so the late save does not write over the file made again.
+    #[test]
+    fn a_create_event_at_the_target_ends_the_alias() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "same").unwrap();
+        v.read_note("a.md").unwrap();
+        age(&dir.path().join("a.md"));
+        v.rename("a.md", "b", true).unwrap();
+        let b = dir.path().join("b.md");
+        let moved_time = fs::metadata(&b).unwrap().modified().unwrap();
+        fs::remove_file(&b).unwrap();
+        fs::write(&b, "same").unwrap();
+        fs::File::options().write(true).open(&b).unwrap().set_modified(moved_time).unwrap();
+        v.on_external_create("b.md");
+        let out = v.save_note("a.md", "late", false).unwrap();
+        assert!(out.moved.is_none(), "{out:?}");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "same");
+        assert_eq!(fs::read_to_string(dir.path().join("a.md")).unwrap(), "late");
+    }
+
+    /// The same for a board.
+    #[test]
+    fn a_create_event_at_a_board_target_ends_the_alias() {
+        let (dir, v) = vault();
+        v.save_text("보드.canvas", "{}").unwrap();
+        age(&dir.path().join("보드.canvas"));
+        v.rename("보드.canvas", "계획", true).unwrap();
+        let to = dir.path().join("계획.canvas");
+        let moved_time = fs::metadata(&to).unwrap().modified().unwrap();
+        fs::remove_file(&to).unwrap();
+        fs::write(&to, "{}").unwrap();
+        fs::File::options().write(true).open(&to).unwrap().set_modified(moved_time).unwrap();
+        v.on_external_create("계획.canvas");
+        let saved = v.save_board("보드.canvas", "{\"a\":1}").unwrap();
+        assert_eq!((saved.path.as_str(), saved.conflict), ("보드.canvas", false));
+        assert_eq!(fs::read_to_string(&to).unwrap(), "{}");
+    }
+
+    /// Past [`ALIAS_TTL`] a late save is no longer sure to be for the moved file (it could
+    /// have been made again unseen): it is kept in a conflict copy, the file is left alone.
+    #[test]
+    fn past_its_time_a_late_save_goes_to_a_conflict_copy() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "same").unwrap();
+        v.read_note("a.md").unwrap();
+        v.rename("a.md", "b", true).unwrap();
+        v.age_moves(ALIAS_TTL + std::time::Duration::from_secs(1));
+        let out = v.save_note("a.md", "late", false).unwrap();
+        let conflict = out.conflict.expect("conflict copy");
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "same");
+        assert_eq!(v.read_note(&conflict).unwrap(), "late");
+        assert!(!dir.path().join("a.md").exists());
+    }
+
+    #[test]
+    fn past_its_time_a_late_board_save_goes_to_a_conflict_copy() {
+        let (dir, v) = vault();
+        v.save_text("보드.canvas", "{}").unwrap();
+        v.rename("보드.canvas", "계획", true).unwrap();
+        v.age_moves(ALIAS_TTL + std::time::Duration::from_secs(1));
+        let saved = v.save_board("보드.canvas", "{\"a\":1}").unwrap();
+        assert!(saved.conflict, "{saved:?}");
+        assert_eq!(fs::read_to_string(dir.path().join("계획.canvas")).unwrap(), "{}");
+        assert!(!dir.path().join("보드.canvas").exists());
+    }
+
+    /// Within its time, the alias still takes a late save (what c96cb74 added).
+    #[test]
+    fn within_its_time_a_late_save_follows_the_move() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "same").unwrap();
+        v.read_note("a.md").unwrap();
+        v.rename("a.md", "b", true).unwrap();
+        v.age_moves(ALIAS_TTL - std::time::Duration::from_secs(1));
+        let out = v.save_note("a.md", "late", false).unwrap();
+        assert_eq!(out.moved.as_deref(), Some("b.md"));
+        assert!(out.conflict.is_none());
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "late");
     }
 
     /// Re-review P1-1, not fixed here: after `a` is renamed to `b` and a new note is made as

@@ -42,6 +42,13 @@ const IMAGE = /\.(png|jpe?g|gif|webp|svg|bmp)$/i;
 const ZOOM_MIN = 0.1;
 const ZOOM_MAX = 3;
 
+/** Every board save, one after another; settled when none is on its way. */
+let canvasSaves: Promise<void> = Promise.resolve();
+/** Settles when no board save is on its way (for a folder switch to wait on). */
+export function canvasSavesSettled(): Promise<void> {
+  return canvasSaves;
+}
+
 type View = { x: number; y: number; zoom: number };
 type Drag =
   | { kind: "pan"; sx: number; sy: number; view: View }
@@ -70,14 +77,37 @@ export function CanvasView({ path }: { path: string }) {
   const future = useRef<Canvas[]>([]);
   const dirty = useRef(false);
   const timer = useRef<number | undefined>(undefined);
+  /** Goes up each time this board stops being shown (closed, or another path shown here). */
+  const generation = useRef(0);
   boardRef.current = board;
   viewRef.current = view;
   const name = path.split("/").pop()!.replace(/\.canvas$/i, "");
 
-  async function save() {
+  /**
+   * Saves the board. Saves of every board run one after another (`canvasSaves`), so a flush
+   * waits for one still on its way, also one started before the folder switch began.
+   */
+  function save(): Promise<void> {
     window.clearTimeout(timer.current);
+    // Which folder and which showing of the board this save belongs to, taken now: a late
+    // answer must not move a board of another folder, or one shown again since, to this copy.
+    const root = useApp.getState().vault?.root ?? null;
+    const gen = generation.current;
+    const run = canvasSaves.then(() => saveNow(root, gen));
+    canvasSaves = run.catch(() => {});
+    return run;
+  }
+
+  async function saveNow(root: string | null, gen: number) {
     const b = boardRef.current;
     if (!dirty.current || !b) return;
+    if ((useApp.getState().vault?.root ?? null) !== root) {
+      // The folder changed before this save could start: `path` would name a file of the other
+      // folder, so nothing is written there (FR-VLT-07).
+      dirty.current = false;
+      toast(tx("캔버스를 저장하지 못했습니다: {0}", tx("노트 폴더가 바뀌었습니다")), "error");
+      return;
+    }
     dirty.current = false;
     try {
       const saved = await api.saveCanvas(path, serializeCanvas(b));
@@ -87,17 +117,30 @@ export function CanvasView({ path }: { path: string }) {
         // A board still shown at the old path moves to the copy, or every later change
         // would make another copy (NFR-REL-02).
         const { refreshTree, openCanvas } = useApp.getState();
+        if (!stillShown(root, gen)) {
+          // Another folder (or another showing of this board) is up now: its board of the
+          // same name is not this one. Only say where the copy went.
+          toast(tx("캔버스가 그사이 다른 곳에서 바뀌었습니다. 내 변경은 \"{0}\" 폴더의 \"{1}\"로 저장했습니다", root ?? "", saved.path), "error");
+          return;
+        }
         toast(tx("캔버스가 그사이 다른 곳에서 바뀌었습니다. 내 변경은 \"{0}\"로 저장했습니다", saved.path), "error", {
           label: tx("열기"),
-          run: () => openCanvas(saved.path),
+          run: () => {
+            if ((useApp.getState().vault?.root ?? null) === root) openCanvas(saved.path);
+          },
         });
         await refreshTree();
-        if (useApp.getState().canvasView === path) openCanvas(saved.path);
+        if (stillShown(root, gen) && useApp.getState().canvasView === path) openCanvas(saved.path);
       }
     } catch (e) {
       dirty.current = true;
       toast(tx("캔버스를 저장하지 못했습니다: {0}", errorMessage(e)), "error");
     }
+  }
+
+  /** True while the folder `root` is open and this board is still the showing `gen`. */
+  function stillShown(root: string | null, gen: number) {
+    return generation.current === gen && (useApp.getState().vault?.root ?? null) === root;
   }
 
   // Load, then show every card. Save what is left when the board closes.
@@ -116,8 +159,10 @@ export function CanvasView({ path }: { path: string }) {
     setFlushEditor(() => save());
     return () => {
       live = false;
-      void save();
-      setFlushEditor(async () => {});
+      const last = save();
+      generation.current++;
+      // Until another editor registers, a flush (e.g. for a folder switch) still waits for it.
+      setFlushEditor(() => last);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
