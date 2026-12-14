@@ -21,8 +21,13 @@ fn is_canvas(rel: &str) -> bool {
     file_name(rel).to_lowercase().ends_with(EXT)
 }
 
-/// Makes an empty board in `dir_rel` ("제목 없는 캔버스", numbered if taken) or with `name`.
-pub fn create_in(v: &Vault, dir_rel: &str, name: Option<&str>) -> AppResult<String> {
+/// Makes a board in `dir_rel` ("제목 없는 캔버스", numbered if taken) or with `name`: empty, or
+/// holding `content` from the start, so a board made for kept changes is never left empty
+/// (FR-VLT-07). Only valid JSON is written, as for [`save_in`].
+pub fn create_in(v: &Vault, dir_rel: &str, name: Option<&str>, content: Option<&str>) -> AppResult<String> {
+    if let Some(c) = content {
+        serde_json::from_str::<serde_json::Value>(c)?;
+    }
     let dir_rel = normalize_rel(dir_rel);
     let name = match name.map(str::trim).filter(|n| !n.is_empty()) {
         Some(n) => {
@@ -36,7 +41,7 @@ pub fn create_in(v: &Vault, dir_rel: &str, name: Option<&str>) -> AppResult<Stri
         None => v.unique_name(&dir_rel, UNTITLED, EXT)?,
     };
     let rel = join_rel(&dir_rel, &name);
-    v.save_text(&rel, EMPTY)?;
+    v.save_text(&rel, content.unwrap_or(EMPTY))?;
     Ok(rel)
 }
 
@@ -113,8 +118,13 @@ fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 }
 
 #[tauri::command]
-pub fn create_canvas(state: State<AppState>, dir: String, name: Option<String>) -> AppResult<String> {
-    with_vault(&state, |v| create_in(v, &dir, name.as_deref()))
+pub fn create_canvas(
+    state: State<AppState>,
+    dir: String,
+    name: Option<String>,
+    content: Option<String>,
+) -> AppResult<String> {
+    with_vault(&state, |v| create_in(v, &dir, name.as_deref(), content.as_deref()))
 }
 
 #[tauri::command]
@@ -130,10 +140,10 @@ mod tests {
     fn creates_numbered_boards_and_saves_only_canvas_json() {
         let dir = tempfile::tempdir().unwrap();
         let v = Vault::open(dir.path()).unwrap();
-        assert_eq!(create_in(&v, "", None).unwrap(), "제목 없는 캔버스.canvas");
-        assert_eq!(create_in(&v, "", None).unwrap(), "제목 없는 캔버스 1.canvas");
-        assert_eq!(create_in(&v, "보드", Some("계획")).unwrap(), "보드/계획.canvas");
-        assert!(matches!(create_in(&v, "보드", Some("계획.canvas")), Err(AppError::AlreadyExists(_))));
+        assert_eq!(create_in(&v, "", None, None).unwrap(), "제목 없는 캔버스.canvas");
+        assert_eq!(create_in(&v, "", None, None).unwrap(), "제목 없는 캔버스 1.canvas");
+        assert_eq!(create_in(&v, "보드", Some("계획"), None).unwrap(), "보드/계획.canvas");
+        assert!(matches!(create_in(&v, "보드", Some("계획.canvas"), None), Err(AppError::AlreadyExists(_))));
         assert_eq!(v.read_note("보드/계획.canvas").unwrap(), EMPTY);
 
         save_in(&v, "보드/계획.canvas", r#"{"nodes":[{"id":"a"}],"edges":[]}"#).unwrap();
@@ -141,6 +151,21 @@ mod tests {
         assert!(matches!(save_in(&v, "노트.md", "{}"), Err(AppError::InvalidName(_))));
         assert!(matches!(save_in(&v, "보드/계획.canvas", "{깨짐"), Err(AppError::Json(_))));
         assert!(save_in(&v, "../밖.canvas", "{}").is_err());
+    }
+
+    #[test]
+    fn creates_a_board_with_its_content_in_one_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        let text = r#"{"nodes":[{"id":"a"}],"edges":[]}"#;
+        assert_eq!(create_in(&v, "", Some("사본"), Some(text)).unwrap(), "사본.canvas");
+        assert_eq!(v.read_note("사본.canvas").unwrap(), text);
+        // Not JSON: no board is made at all, not even an empty one.
+        assert!(matches!(create_in(&v, "", Some("깨짐"), Some("{깨짐")), Err(AppError::Json(_))));
+        assert!(!dir.path().join("깨짐.canvas").exists());
+        // A taken name is refused and the board there is left as it was.
+        assert!(matches!(create_in(&v, "", Some("사본"), Some("{}")), Err(AppError::AlreadyExists(_))));
+        assert_eq!(v.read_note("사본.canvas").unwrap(), text);
     }
 
     /// How `collect` decided before it read the type from the listing: `Path::is_dir` on

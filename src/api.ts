@@ -567,7 +567,9 @@ export const api = {
   },
   aiCancel: (requestId: string) => invoke<boolean>("ai_cancel", { requestId }),
   /** Makes an empty `.canvas` board in `dir`; returns its path. */
-  createCanvas: (dir: string, name?: string) => invoke<string>("create_canvas", { dir, name: name ?? null }),
+  /** A new board; with `content`, holding it from the start (never left empty). */
+  createCanvas: (dir: string, name?: string, content?: string) =>
+    invoke<string>("create_canvas", { dir, name: name ?? null, content: content ?? null }),
   saveCanvas: (path: string, content: string) => invoke<BoardSaved>("save_canvas", { path, content }),
   mcpStatus: () => invoke<McpStatus>("mcp_status"),
   setMcp: (g: McpGrant) => invoke<McpStatus>("set_mcp", { enabled: g.enabled, write: g.write, excluded: g.excluded }),

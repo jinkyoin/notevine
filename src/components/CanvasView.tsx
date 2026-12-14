@@ -37,72 +37,12 @@ import {
 } from "../lib/canvas";
 
 import { queueCanvasSave } from "../lib/canvasSaves";
+import { keepBoard } from "../lib/keptBoards";
 import { tx } from "../i18n";
 const DRAG_TYPE = "application/x-notevine-path";
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|bmp)$/i;
 const ZOOM_MIN = 0.1;
 const ZOOM_MAX = 3;
-
-/**
- * Board changes that could not be written because their note folder was no longer open
- * (FR-VLT-07): kept here, never dropped, and saved as a copy beside the board as soon as that
- * folder is open again ([`saveKeptBoards`]). The toast that tells about one can copy it too.
- */
-type KeptBoard = { root: string; path: string; text: string; at: Date };
-const kept: KeptBoard[] = [];
-let watchingFolder = false;
-
-function keepBoard(root: string, path: string, text: string) {
-  kept.push({ root, path, text, at: new Date() });
-  if (!watchingFolder) {
-    watchingFolder = true;
-    useApp.subscribe((s, prev) => {
-      if (s.vault?.root !== prev.vault?.root) void saveKeptBoards();
-    });
-  }
-}
-
-const pad = (n: number) => String(n).padStart(2, "0");
-
-/** Saves every kept board of the folder now open as a new board beside it. */
-async function saveKeptBoards() {
-  const root = useApp.getState().vault?.root;
-  const { toast, refreshTree, openCanvas } = useApp.getState();
-  // Taken out while saved, so a second folder change meanwhile does not save one twice.
-  const mine = kept.filter((k) => k.root === root);
-  for (const k of mine) kept.splice(kept.indexOf(k), 1);
-  for (const k of mine) {
-    const slash = k.path.lastIndexOf("/");
-    const dir = slash < 0 ? "" : k.path.slice(0, slash);
-    const stem = k.path.slice(slash + 1).replace(/\.canvas$/i, "");
-    const d = k.at;
-    const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}${pad(d.getMinutes())}`;
-    try {
-      if (useApp.getState().vault?.root !== root) throw null; // switched again: keep it for next time
-      let copy: string | null = null;
-      for (let n = 1; !copy; n++) {
-        const name = `${stem} (저장 못 한 변경 ${stamp})${n > 1 ? ` ${n}` : ""}`;
-        copy = await api.createCanvas(dir, name).catch((e: { code?: string }) => {
-          if (e?.code !== "already_exists" || n >= 50) throw e;
-          return null; // a board of that name is there: try the next number
-        });
-      }
-      if (useApp.getState().vault?.root !== root) throw null;
-      await api.saveCanvas(copy, k.text);
-      const saved = copy;
-      toast(tx("저장하지 못했던 캔버스 변경을 \"{0}\"로 저장했습니다", saved), "info", {
-        label: tx("열기"),
-        run: () => {
-          if (useApp.getState().vault?.root === root) openCanvas(saved);
-        },
-      });
-      await refreshTree();
-    } catch (e) {
-      kept.push(k); // still kept: tried again the next time this folder opens
-      if (e !== null) toast(tx("캔버스를 저장하지 못했습니다: {0}", errorMessage(e)), "error");
-    }
-  }
-}
 
 type View = { x: number; y: number; zoom: number };
 type Drag =
@@ -166,7 +106,15 @@ export function CanvasView({ path }: { path: string }) {
         toast(tx("캔버스를 저장하지 못했습니다: {0}", tx("노트 폴더가 바뀌었습니다")), "error", copyAction(text));
         return;
       }
-      keepBoard(root, path, text);
+      // Kept in app data (lib/keptBoards), so a quit before that folder opens loses nothing.
+      if (keepBoard(root, path, text) === "memory") {
+        toast(
+          tx("노트 폴더가 바뀌어 캔버스 \"{0}\"를 저장하지 못했습니다. 앱 데이터에 보관하지 못해 앱을 끄면 사라집니다. 내용을 복사해 두거나 \"{1}\" 폴더를 다시 여세요", path, root),
+          "error",
+          copyAction(text),
+        );
+        return;
+      }
       toast(
         tx("노트 폴더가 바뀌어 캔버스 \"{0}\"를 저장하지 못했습니다. 변경 내용은 보관해 두었다가 \"{1}\" 폴더를 다시 열면 사본으로 저장합니다", path, root),
         "error",

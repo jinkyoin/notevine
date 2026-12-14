@@ -49,7 +49,12 @@ function fakeBackend() {
   vi.spyOn(api, "folderExists").mockResolvedValue(true);
   vi.spyOn(api, "railList").mockResolvedValue(null);
   vi.spyOn(api, "readNote").mockResolvedValue('{"nodes":[],"edges":[]}');
-  vi.spyOn(api, "createCanvas").mockImplementation(async (dir, name) => `${dir ? `${dir}/` : ""}${name}.canvas`);
+  // A board made with its content (a kept board's copy) is a write too.
+  vi.spyOn(api, "createCanvas").mockImplementation(async (dir, name, content) => {
+    const path = `${dir ? `${dir}/` : ""}${name}.canvas`;
+    if (content !== undefined) writes.push({ root: useApp.getState().vault?.root ?? null, path, text: content });
+    return path;
+  });
   vi.spyOn(api, "saveCanvas").mockImplementation((path, text) => {
     writes.push({ root: useApp.getState().vault?.root ?? null, path, text });
     if (holdNext > 0) {
@@ -91,6 +96,7 @@ describe("board saves across a note folder switch", () => {
     vi.restoreAllMocks();
     clearSnapshots();
     useApp.setState(initial, true);
+    localStorage.clear(); // kept boards (lib/keptBoards)
   });
 
   it("writes the closed board's last change to its own folder before switching", async () => {
@@ -143,6 +149,6 @@ describe("board saves across a note folder switch", () => {
     expect(copy.root).toBe("C:/A");
     expect(copy.path).toMatch(/^보드 \(저장 못 한 변경 .+\)\.canvas$/);
     expect(nodes(copy.text)).toBe(2);
-    expect(api.createCanvas).toHaveBeenCalledWith("", expect.stringMatching(/^보드 \(저장 못 한 변경 /));
+    expect(api.createCanvas).toHaveBeenCalledWith("", expect.stringMatching(/^보드 \(저장 못 한 변경 /), copy.text);
   });
 });
