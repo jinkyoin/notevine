@@ -26,6 +26,7 @@ import { viewKey } from "../lib/vaultMemory";
 import { takeOutKept } from "../lib/keptNote";
 import { draftToOffer, dropDraft, extraDrafts, keepDraft, nextGen, pruneDrafts, retryDraftMoves, type Draft } from "../lib/drafts";
 import { saveConflictCopy } from "../lib/noteConflict";
+import { registerOpenEditor } from "../lib/emergency";
 import { createSaver } from "../lib/noteSaver";
 import { switchGuard } from "../editor/switchGuard";
 import { installNoteZoom, onNoteZoom } from "../lib/noteZoom";
@@ -212,6 +213,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     let timer: number | undefined;
     let disposed = false;
     let docTimer: number | undefined;
+    let unregisterRescue = () => {};
     // The right pane leaves the shared hooks alone: they belong to the main editor.
     const { setDocText, setEditText, setEditorApi } = side
       ? { setDocText: () => {}, setEditText: () => {}, setEditorApi: () => {} }
@@ -445,6 +447,12 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           }),
         });
         viewRef.current = view;
+        // If this editor's area fails to render, its unsaved text is kept aside at once (P6).
+        unregisterRescue = registerOpenEditor(() => {
+          const v = view;
+          if (!v || disposed || !saver.pending()) return null;
+          return { root, path, text: v.state.doc.toString(), connected: () => v.dom.isConnected };
+        });
         // An empty note is for writing, not reading.
         if (!text.slice(frontmatterEnd(view.state)).trim() && readModeRef.current) setReadMode(false);
         else if (readModeRef.current) setReadText(text);
@@ -610,6 +618,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       setEditorApi(null);
       unsubscribe();
       unsubscribeNotes();
+      unregisterRescue();
       setFlushEditor(async () => {}, side);
       viewRef.current = null;
       setReadText(null);

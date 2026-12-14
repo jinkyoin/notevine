@@ -34,6 +34,7 @@ import { autoBackupDue, CHECK_MINUTES } from "../lib/autoBackup";
 import { AiPanel } from "./AiPanel";
 import { AiPreview, AiSendConfirm } from "./AiDialogs";
 import { AiEdits } from "./AiEdits";
+import { AreaBoundary } from "./ErrorBoundary";
 
 import { tx } from "../i18n";
 
@@ -303,64 +304,81 @@ export function MainLayout() {
                 </button>
               )}
             </div>
-            {sidebarTab === "search" ? (
-              <SearchPanel />
-            ) : sidebarTab === "tasks" ? (
-              <TaskList />
-            ) : sidebarTab === "ideas" && preset ? (
-              <IdeaBoard />
-            ) : (
-              <Explorer />
-            )}
+            <AreaBoundary resetKey={sidebarTab}>
+              {sidebarTab === "search" ? (
+                <SearchPanel />
+              ) : sidebarTab === "tasks" ? (
+                <TaskList />
+              ) : sidebarTab === "ideas" && preset ? (
+                <IdeaBoard />
+              ) : (
+                <Explorer />
+              )}
+            </AreaBoundary>
             <PanelResizer side="left" />
           </aside>
         )}
         <main className="center">
           <div className="pane">
-            <TabBar />
-            {canvasView ? (
-              <Suspense fallback={null}>
-                <CanvasView key={canvasView} path={canvasView} />
-              </Suspense>
-            ) : pdfView ? (
-              <Suspense fallback={null}>
-                <PdfView key={pdfView.path} path={pdfView.path} page={pdfView.page} seq={pdfView.seq} />
-              </Suspense>
-            ) : tableView !== null ? (
-              <FolderView key={tableView} folder={tableView} />
-            ) : openPath ? (
-              <Editor key={openPath} path={openPath} />
-            ) : (
-              <div className="empty">
-                <p>{tx("열린 노트가 없습니다.")}</p>
-                <button className="btn primary" onClick={() => setModal("template")}>
-                  {tx("새 노트 (Ctrl+N)")}
-                </button>
-                {!preset && (
-                  <p className="muted small">
-                    {tx("PARA(프로젝트·영역·자료·보관) 폴더와 템플릿이 필요하면")}{" "}
-                    <button className="link-btn" onClick={() => void useApp.getState().applyPreset()}>
-                      {tx("기본 구조 만들기")}
-                    </button>
-                  </p>
-                )}
-              </div>
-            )}
+            <AreaBoundary>
+              <TabBar />
+            </AreaBoundary>
+            {/* Opening another note, board, PDF or folder view tries a failed area again (P6). */}
+            <AreaBoundary resetKey={`${canvasView}\n${pdfView?.path}\n${tableView}\n${openPath}`}>
+              {canvasView ? (
+                <Suspense fallback={null}>
+                  <CanvasView key={canvasView} path={canvasView} />
+                </Suspense>
+              ) : pdfView ? (
+                <Suspense fallback={null}>
+                  <PdfView key={pdfView.path} path={pdfView.path} page={pdfView.page} seq={pdfView.seq} />
+                </Suspense>
+              ) : tableView !== null ? (
+                <FolderView key={tableView} folder={tableView} />
+              ) : openPath ? (
+                <Editor key={openPath} path={openPath} />
+              ) : (
+                <div className="empty">
+                  <p>{tx("열린 노트가 없습니다.")}</p>
+                  <button className="btn primary" onClick={() => setModal("template")}>
+                    {tx("새 노트 (Ctrl+N)")}
+                  </button>
+                  {!preset && (
+                    <p className="muted small">
+                      {tx("PARA(프로젝트·영역·자료·보관) 폴더와 템플릿이 필요하면")}{" "}
+                      <button className="link-btn" onClick={() => void useApp.getState().applyPreset()}>
+                        {tx("기본 구조 만들기")}
+                      </button>
+                    </p>
+                  )}
+                </div>
+              )}
+            </AreaBoundary>
           </div>
-          {splitPath && <SplitPane path={splitPath} />}
+          {splitPath && (
+            <AreaBoundary resetKey={splitPath}>
+              <SplitPane path={splitPath} />
+            </AreaBoundary>
+          )}
         </main>
         {rightOpen && (
           <aside className="rightpanel">
             <PanelResizer side="right" />
             {/* Note info on top, the AI assistant always below it (SCR-18). */}
             <div className="info-scroll">
-              {openPath && <PropertiesPanel />}
-              <Backlinks />
-              <HistoryPanel />
-              <PluginPanels />
+              <AreaBoundary resetKey={openPath}>
+                {openPath && <PropertiesPanel />}
+                <Backlinks />
+                <HistoryPanel />
+              </AreaBoundary>
+              <AreaBoundary>
+                <PluginPanels />
+              </AreaBoundary>
             </div>
             <div className="ai-dock">
-              <AiPanel />
+              <AreaBoundary>
+                <AiPanel />
+              </AreaBoundary>
             </div>
           </aside>
         )}
@@ -371,14 +389,16 @@ export function MainLayout() {
       <QuickMemo />
       <TemplatePicker />
       {/* Mounted only while open, so their code loads on first use. */}
-      <Suspense fallback={null}>
-        {modal === "settings" && <Settings />}
-        {modal === "deleted" && <DeletedNotes />}
-        {modal === "mdHelp" && <MarkdownHelp />}
-        {modal === "manual" && <UserManual />}
-        {modal === "clip" && <WebClip />}
-        {versionView && <VersionView />}
-      </Suspense>
+      <AreaBoundary resetKey={modal}>
+        <Suspense fallback={null}>
+          {modal === "settings" && <Settings />}
+          {modal === "deleted" && <DeletedNotes />}
+          {modal === "mdHelp" && <MarkdownHelp />}
+          {modal === "manual" && <UserManual />}
+          {modal === "clip" && <WebClip />}
+          {versionView && <VersionView />}
+        </Suspense>
+      </AreaBoundary>
       <AiSendConfirm />
       <AiPreview />
       <AiEdits />

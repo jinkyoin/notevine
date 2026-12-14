@@ -8,6 +8,7 @@ import { StartScreen } from "./components/StartScreen";
 import { MainLayout } from "./components/MainLayout";
 import { Toasts } from "./components/Toasts";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { AreaBoundary } from "./components/ErrorBoundary";
 import { createQuit, flushBeforeQuit } from "./lib/quit";
 import { canvasSavesSettled } from "./lib/canvasSaves";
 import LockGate from "./lock/LockGate";
@@ -85,16 +86,25 @@ export default function App() {
 
   return (
     <LockGate>
-      {/* Keyed by folder: notes with the same path in two folders must not share an editor (FR-VLT-07). */}
-      {vault ? <MainLayout key={vault.root.toLowerCase()} /> : <StartScreen />}
+      {/* A render error shows in place of the failed part, not as a blank window (P6); areas inside have their own. */}
+      <AreaBoundary resetKey={vault?.root}>
+        {/* Keyed by folder: notes with the same path in two folders must not share an editor (FR-VLT-07). */}
+        {vault ? <MainLayout key={vault.root.toLowerCase()} /> : <StartScreen />}
+      </AreaBoundary>
       {/* "노트 폴더 더 열기" (FR-VLT-07): the start screen over the open folder, which stays until one is chosen. */}
       {vault && adding && (
         <div className="start-overlay">
-          <StartScreen adding />
+          <AreaBoundary>
+            <StartScreen adding />
+          </AreaBoundary>
         </div>
       )}
-      <ConfirmDialog />
-      <Toasts />
+      <AreaBoundary>
+        <ConfirmDialog />
+      </AreaBoundary>
+      <AreaBoundary>
+        <Toasts />
+      </AreaBoundary>
     </LockGate>
   );
 }

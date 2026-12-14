@@ -4247,3 +4247,8 @@ body.nv-locked > *:not(.lock-screen) {
   border-radius: 4px;
   background: #000;
 }
+
+/* P6: a part of the screen that failed to render (components/ErrorBoundary). Plain for now; the design comes later. */
+.area-error {
+  padding: 16px;
+}

@@ -1054,5 +1054,8 @@
  "새 노트로 꺼내기": "Take out as a new note",
  "{0} (보관한 글)": "{0} (kept text)",
  "보관한 글을 새 노트로 꺼내지 못했습니다: {0}": "Could not take the kept text out as a new note: {0}",
- "보관한 글을 새 노트로 꺼냈습니다: {0}": "Took the kept text out as a new note: {0}"
+ "보관한 글을 새 노트로 꺼냈습니다: {0}": "Took the kept text out as a new note: {0}",
+ "이 부분을 표시하지 못했습니다.": "This part could not be shown.",
+ "편집 중이던 글은 따로 보관했습니다. 노트를 다시 열면 되살릴 수 있습니다.": "The text you were editing was kept aside. Open the note again to restore it.",
+ "다시 시도": "Try again"
 }
