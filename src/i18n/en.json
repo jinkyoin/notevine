@@ -247,6 +247,7 @@
  "눌러서 이름 바꾸기 (F2)": "Click to rename (F2)",
  "노트 이름": "Note name",
  "노트는 저장했지만 히스토리·인덱스를 갱신하지 못했습니다: {0}": "The note was saved, but its history or index could not be updated: {0}",
+ "노트 이름이나 위치가 그사이 바뀌었습니다. 내 변경은 \"{0}\"로 따로 저장했습니다": "The note was renamed or moved in the meantime. Your changes were saved separately as \"{0}\"",
  "다른 프로그램이 이 노트를 동시에 고쳤습니다. 내 변경은 \"{0}\"로 저장했습니다": "Another program changed this note at the same time. Your changes were saved as \"{0}\"",
  "캔버스 이름이나 위치가 그사이 바뀌었습니다. 내 변경은 \"{0}\"로 따로 저장했습니다": "The board was renamed or moved in the meantime. Your changes were saved separately as \"{0}\"",
  "캔버스 이름이나 위치가 그사이 바뀌었습니다. 내 변경은 \"{0}\" 폴더의 \"{1}\"로 따로 저장했습니다": "The board was renamed or moved in the meantime. Your changes were saved separately as \"{1}\" in the folder \"{0}\"",
