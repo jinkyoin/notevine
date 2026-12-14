@@ -1,0 +1,179 @@
+// @vitest-environment jsdom
+// SCR-04 외부 변경 재로드 경합 (P4, NFR-REL-02). 다른 프로그램이 노트를 바꿔 편집기가 디스크 글을
+// 다시 읽는 사이에 사용자가 입력하면, 그 입력이 재로드 글에 덮여 사라지면 안 된다. 그사이 입력이
+// 있었으면 재로드하지 않고 충돌 처리(내 글은 충돌 사본으로)로 넘긴다. 재로드는 Ctrl+Z로 되돌릴 수 있다.
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { EditorView } from "@codemirror/view";
+import { undo } from "@codemirror/commands";
+
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+vi.mock("../lib/safeHtml", () => ({ safeHtml: (s: string) => s }));
+
+import { api, type VaultInfo } from "../api";
+import { DEFAULT_CONFIG, useApp } from "../store";
+import { Editor } from "./Editor";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+// jsdom has no layout: CodeMirror's measuring asks ranges for rectangles.
+const noRects = () => Object.assign([], { item: () => null }) as unknown as DOMRectList;
+Range.prototype.getClientRects ??= noRects;
+Range.prototype.getBoundingClientRect ??= () => new DOMRect();
+
+const vault: VaultInfo = { root: "C:/A", name: "A", drive: null, store_dir: "", store_on_this_pc: false, store_warning: null };
+const PATH = "폴더/노트.md";
+
+/** The file on disk; a held read answers with what the disk holds when it is let go. */
+let disk: string;
+let heldReads: (() => void)[];
+let holdReads: boolean;
+let writes: { path: string; text: string }[];
+let created: { dir: string; name: string | undefined; text: string | undefined }[];
+let heldWrites: (() => void)[];
+let holdWrites: boolean;
+let createFails: boolean;
+/** Order of backend calls for the note. */
+let calls: string[];
+
+function fakeBackend() {
+  disk = "첫 줄\n";
+  heldReads = [];
+  holdReads = false;
+  writes = [];
+  created = [];
+  heldWrites = [];
+  holdWrites = false;
+  createFails = false;
+  calls = [];
+  vi.spyOn(api, "readNote").mockImplementation(() => {
+    calls.push("read");
+    if (!holdReads) return Promise.resolve(disk);
+    return new Promise((resolve) => heldReads.push(() => resolve(disk)));
+  });
+  vi.spyOn(api, "writeNote").mockImplementation(async (path, text) => {
+    calls.push("write");
+    if (holdWrites) await new Promise<void>((resolve) => heldWrites.push(resolve));
+    calls.push("written");
+    writes.push({ path, text });
+    if (path === PATH) disk = text;
+    return { warning: null, conflict: null, moved: null };
+  });
+  vi.spyOn(api, "createNote").mockImplementation(async (dir, name, text) => {
+    if (createFails) throw { code: "io", message: "디스크가 꽉 찼습니다" };
+    created.push({ dir, name, text });
+    return `${dir ? `${dir}/` : ""}${name}.md`;
+  });
+  vi.spyOn(api, "listTree").mockResolvedValue([]);
+  vi.spyOn(api, "listNotes").mockResolvedValue([]);
+  vi.spyOn(api, "allTags").mockResolvedValue([]);
+}
+
+let host: HTMLDivElement;
+let root: Root;
+const wait = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
+const view = () => EditorView.findFromDOM(host.querySelector(".cm-editor") as HTMLElement)!;
+const text = () => view().state.doc.toString();
+/** The user types at the end of the note. */
+const type = (s: string) => act(() => view().dispatch({ changes: { from: view().state.doc.length, insert: s }, userEvent: "input.type" }));
+/** Another program changed the note: the watcher's event reaches the store. */
+const external = (next: string) =>
+  act(() => {
+    disk = next;
+    const s = useApp.getState();
+    useApp.setState({ externalSeq: s.externalSeq + 1, externalPaths: [PATH] });
+  });
+
+describe("reloading a note another program changed", () => {
+  const initial = useApp.getState();
+  beforeEach(async () => {
+    fakeBackend();
+    useApp.setState({ vault, config: { ...DEFAULT_CONFIG, autosave_ms: 100 }, readMode: false });
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root.render(<Editor path={PATH} />));
+    await wait(0);
+  });
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+    vi.restoreAllMocks();
+    useApp.setState(initial, true);
+    localStorage.clear();
+  });
+
+  it("shows the other program's text, and Ctrl+Z brings back the text before it", async () => {
+    expect(text()).toBe("첫 줄\n");
+    await external("첫 줄\n다른 프로그램\n");
+    await wait(0);
+    expect(text()).toBe("첫 줄\n다른 프로그램\n");
+    // Not an edit: nothing is written back.
+    await wait(200);
+    expect(writes).toEqual([]);
+
+    await act(() => undo(view()));
+    expect(text()).toBe("첫 줄\n");
+  });
+
+  it("keeps what the user typed while the note was being read again", async () => {
+    holdReads = true;
+    await external("첫 줄\n다른 프로그램\n");
+    await wait(0);
+    expect(heldReads).toHaveLength(1);
+    // Typed while the read is on its way.
+    await type("내 입력");
+    await act(async () => heldReads.shift()!());
+    await wait(300); // past the autosave
+
+    // The other program's text stays on disk, untouched by a save of the editor's text...
+    expect(disk).toBe("첫 줄\n다른 프로그램\n");
+    expect(writes.filter((w) => w.path === PATH && !w.text.includes("다른 프로그램"))).toEqual([]);
+    // ...and what the user typed is not lost: it went to a conflict copy beside the note.
+    expect(created).toHaveLength(1);
+    expect(created[0].dir).toBe("폴더");
+    expect(created[0].name).toMatch(/^노트 \(충돌 \d{4}-\d{2}-\d{2} \d{4}\)$/);
+    expect(created[0].text).toBe("첫 줄\n내 입력");
+    const told = useApp.getState().toasts.find((t) => t.kind === "error");
+    expect(told?.message).toContain("노트 (충돌");
+    expect(told?.action?.label).toBe("열기");
+    // The editor shows the note as it is on disk; Ctrl+Z goes back to the typed text.
+    expect(text()).toBe("첫 줄\n다른 프로그램\n");
+    await act(() => undo(view()));
+    expect(text()).toBe("첫 줄\n내 입력");
+  });
+
+  it("keeps the typed text aside when its copy cannot be written either", async () => {
+    holdReads = true;
+    createFails = true;
+    await external("첫 줄\n다른 프로그램\n");
+    await wait(0);
+    await type("내 입력");
+    await act(async () => heldReads.shift()!());
+    await wait(300);
+
+    expect(disk).toBe("첫 줄\n다른 프로그램\n");
+    // Offered again when the note opens (lib/drafts), and Ctrl+Z still has it.
+    const kept = Object.keys(localStorage).filter((k) => k.startsWith("notevine.draft:"));
+    expect(kept).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem(kept[0])!).text).toBe("첫 줄\n내 입력");
+    expect(useApp.getState().toasts.some((t) => t.kind === "error" && t.message.includes("따로 저장하지 못했습니다"))).toBe(true);
+    await act(() => undo(view()));
+    expect(text()).toBe("첫 줄\n내 입력");
+  });
+
+  it("lets a write on its way land before reading the note again", async () => {
+    holdWrites = true;
+    calls = []; // the note's first read
+    await type("내 입력");
+    await wait(150); // the autosave reached the backend and is not answered yet
+    expect(calls).toEqual(["write"]);
+    await external("첫 줄\n다른 프로그램\n");
+    await wait(0);
+    // Read before the write landed, the disk text would count as the note's own and the write overwrite it.
+    expect(calls).toEqual(["write"]);
+    await act(async () => heldWrites.shift()!());
+    await wait(0);
+    expect(calls).toEqual(["write", "written", "read"]);
+  });
+});

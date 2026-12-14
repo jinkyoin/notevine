@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap, drawSelection } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { syntaxHighlighting } from "@codemirror/language";
@@ -24,7 +24,8 @@ import { koDate } from "../editor/koDate";
 import { toggleTask } from "../lib/renderNote";
 import { viewKey } from "../lib/vaultMemory";
 import { takeOutKept } from "../lib/keptNote";
-import { draftToOffer, dropDraft, extraDrafts, keepDraft, pruneDrafts, retryDraftMoves, type Draft } from "../lib/drafts";
+import { draftToOffer, dropDraft, extraDrafts, keepDraft, nextGen, pruneDrafts, retryDraftMoves, type Draft } from "../lib/drafts";
+import { saveConflictCopy } from "../lib/noteConflict";
 import { createSaver } from "../lib/noteSaver";
 import { switchGuard } from "../editor/switchGuard";
 import { installNoteZoom, onNoteZoom } from "../lib/noteZoom";
@@ -269,15 +270,47 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       return saver.save(force);
     };
 
-    /** Replaces the editor text with the file on disk without treating it as an edit. */
     let applyingExternal = false;
-    const reload = async () => {
-      const text = await api.readNote(path);
-      if (!view || disposed || text === view.state.doc.toString()) return;
-      const head = Math.min(view.state.selection.main.head, text.length);
+    /** Edits by the user (not reloads), counted so a reload sees typing during its read (P4). */
+    let userEdits = 0;
+    /**
+     * Puts the disk text in without treating it as an edit. It stays in the undo history,
+     * apart from the typing around it, so Ctrl+Z brings back the text before it.
+     */
+    const showDisk = (text: string) => {
+      if (!view) return;
       applyingExternal = true;
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: head } });
-      applyingExternal = false;
+      try {
+        view.dispatch({ changes: minimalChange(view.state.doc.toString(), text), annotations: isolateHistory.of("full") });
+      } finally {
+        applyingExternal = false;
+      }
+    };
+    /** Replaces the editor text with the file on disk. */
+    const reload = async () => {
+      const edits = userEdits;
+      const text = await api.readNote(path);
+      if (!view || disposed) return;
+      const mine = view.state.doc.toString();
+      if (text === mine) return;
+      if (userEdits === edits && !saver.dirty) return showDisk(text);
+      // Typed while the note was read. The backend now takes the disk text as the note's own, so
+      // a save of this text would overwrite the other program's change without a conflict: handle
+      // it as one instead. The disk text stays, mine goes to a copy beside the note (NFR-REL-02).
+      showDisk(text);
+      try {
+        const copy = await saveConflictCopy(path, mine, (dir, name, t) => api.createNote(dir, name, t));
+        const { refreshTree, openNote } = useApp.getState();
+        toast(tx("다른 프로그램이 이 노트를 동시에 고쳤습니다. 내 변경은 \"{0}\"로 저장했습니다", copy), "error", {
+          label: tx("열기"),
+          run: () => openNote(copy),
+        });
+        await refreshTree();
+      } catch (e) {
+        // Not lost: kept aside and offered when the note opens again; Ctrl+Z also brings it back.
+        keepAside(mine, nextGen());
+        toast(tx("다른 프로그램이 이 노트를 동시에 고쳤지만 내 변경을 따로 저장하지 못했습니다: {0}", errorMessage(e)), "error");
+      }
     };
 
     // Link styles depend on which notes exist.
@@ -292,7 +325,13 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         // A cell being typed in is not "dirty" until written: write it first, so it counts as an unsaved edit.
         if (view) flushSheetEdits(view);
         if (saver.dirty) return;
-        reload().catch((e) => toast(tx("노트를 다시 읽지 못했습니다: {0}", errorMessage(e)), "error"));
+        // A write on its way goes first: read before it lands, the disk text would count as the
+        // note's own and the write would then overwrite it. (A write that meets the change reports
+        // a conflict and reloads by itself.)
+        void saver
+          .save()
+          .then(() => (disposed || saver.dirty ? undefined : reload()))
+          .catch((e) => toast(tx("노트를 다시 읽지 못했습니다: {0}", errorMessage(e)), "error"));
       }
     });
 
@@ -396,6 +435,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
                 window.clearTimeout(docTimer);
                 docTimer = window.setTimeout(publishText, DOC_TEXT_DELAY_MS);
                 if (applyingExternal) return;
+                userEdits++;
                 saver.edited();
                 setSaveState("dirty");
                 window.clearTimeout(timer);
