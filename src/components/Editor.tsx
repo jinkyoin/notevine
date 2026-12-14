@@ -23,7 +23,8 @@ import { colorSpans } from "../editor/colors";
 import { koDate } from "../editor/koDate";
 import { toggleTask } from "../lib/renderNote";
 import { viewKey } from "../lib/vaultMemory";
-import { draftToOffer, dropDraft, dropExtraDraft, extraDrafts, keepDraft, pruneDrafts, retryDraftMoves, type Draft } from "../lib/drafts";
+import { takeOutKept } from "../lib/keptNote";
+import { draftToOffer, dropDraft, extraDrafts, keepDraft, pruneDrafts, retryDraftMoves, type Draft } from "../lib/drafts";
 import { createSaver } from "../lib/noteSaver";
 import { switchGuard } from "../editor/switchGuard";
 import { installNoteZoom, onNoteZoom } from "../lib/noteZoom";
@@ -516,9 +517,12 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       if (!out || disposed) return;
       const slash = path.lastIndexOf("/");
       const stamp = new Date(draft.at).toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
+      const dir = slash < 0 ? "" : path.slice(0, slash);
       try {
-        const made = await api.createNote(slash < 0 ? "" : path.slice(0, slash), `${tx("{0} (보관한 글)", noteTitle(path))} ${stamp}`, draft.text);
-        dropExtraDraft(key);
+        // A taken name (two kept in the same second, or a note already there): the next numbered one.
+        const made = await takeOutKept({ key, draft }, `${tx("{0} (보관한 글)", noteTitle(path))} ${stamp}`, (name, text) =>
+          api.createNote(dir, name, text),
+        );
         await useApp.getState().refreshTree();
         toast(tx("보관한 글을 새 노트로 꺼냈습니다: {0}", made), "info", { label: tx("열기"), run: () => useApp.getState().openNote(made) });
       } catch (e) {
