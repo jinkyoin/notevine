@@ -96,8 +96,10 @@ afterEach(async () => {
 describe("canvas late save", () => {
   it("does not move another folder's board of the same name to the copy", async () => {
     await showBoard("보드.canvas");
-    await change();
+    // Held before the change: whichever save reaches the backend first (the 0.4 s autosave on
+    // a slow machine, or the flush) is the one held.
     const answer = heldSave();
+    await change();
     const saving = mocks.flush!();
     await sent();
     // The folder changed while the save was on its way; the other folder has a board of the same name.
@@ -116,8 +118,10 @@ describe("canvas late save", () => {
 
   it("moves the board shown in the same folder to the copy", async () => {
     await showBoard("보드.canvas");
-    await change();
+    // Held before the change: whichever save reaches the backend first (the 0.4 s autosave on
+    // a slow machine, or the flush) is the one held.
     const answer = heldSave();
+    await change();
     const saving = mocks.flush!();
     await sent();
     await answer({ conflict: true, path: "보드 (충돌).canvas" });
@@ -129,8 +133,10 @@ describe("canvas late save", () => {
 
   it("does not move a board shown again since the save started", async () => {
     await showBoard("보드.canvas");
-    await change();
+    // Held before the change: whichever save reaches the backend first (the 0.4 s autosave on
+    // a slow machine, or the flush) is the one held.
     const answer = heldSave();
+    await change();
     const saving = mocks.flush!();
     await sent();
     // The board closes and the same path is shown again by a new view.
@@ -144,8 +150,10 @@ describe("canvas late save", () => {
 
   it("a flush waits for a save still on its way", async () => {
     await showBoard("보드.canvas");
-    await change();
+    // Held before the change: whichever save reaches the backend first (the 0.4 s autosave on
+    // a slow machine, or the flush) is the one held.
     const answer = heldSave();
+    await change();
     void mocks.flush!();
     await sent();
     // Nothing is left unsaved, but the save above has not been answered: a folder switch's flush waits.
@@ -160,8 +168,10 @@ describe("canvas late save", () => {
 
   it("a flush after the board closed still waits for its last save", async () => {
     await showBoard("보드.canvas");
-    await change();
+    // Held before the change: whichever save reaches the backend first (the 0.4 s autosave on
+    // a slow machine, or the flush) is the one held.
     const answer = heldSave();
+    await change();
     // Closing the board saves what is left; the flush registered on close waits for it.
     await act(async () => root.render(<></>));
     await sent();
