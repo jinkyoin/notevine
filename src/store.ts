@@ -42,6 +42,7 @@ import {
 
 import { nextAfterClose, samePath } from "./lib/rail";
 import { dropSnapshot, keepSnapshot, takeSnapshot, type VaultSnapshot } from "./lib/vaultMemory";
+import { canvasSavesSettled } from "./lib/canvasSaves";
 import { useAi } from "./aiStore";
 
 import { dateLocale, tx } from "./i18n";
@@ -701,6 +702,7 @@ export const useApp = create<AppStore>((set, get) => {
         set({ switchLocked: true, versionView: null, modal: null, quickOpen: false });
         try {
           await get().flushEditor();
+          await canvasSavesSettled(); // a closed board's save may still be on its way (FR-VLT-07)
           ai.stop();
           if (ai.preview?.streaming) ai.closePreview();
           // Kept even for a temporary folder until the open succeeds: a failed open stays on it.

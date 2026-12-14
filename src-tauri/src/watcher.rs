@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use notify_debouncer_full::notify::{Config, EventKind, RecommendedWatcher, RecursiveMode};
+use notify_debouncer_full::notify::{Config, RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, NoCache, new_debouncer_opt};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -38,10 +38,8 @@ pub fn start(app: AppHandle, root: PathBuf) -> AppResult<VaultWatcher> {
         None,
         move |res: DebounceEventResult| {
             if let Ok(events) = res {
-                let created: BTreeSet<PathBuf> =
-                    events.iter().filter(|e| made_there(&e.event.kind)).flat_map(|e| e.event.paths.clone()).collect();
                 let paths: BTreeSet<PathBuf> = events.into_iter().flat_map(|e| e.event.paths).collect();
-                handle(&app, &root, paths, &created);
+                handle(&app, &root, paths);
             }
         },
         NoCache,
@@ -52,14 +50,7 @@ pub fn start(app: AppHandle, root: PathBuf) -> AppResult<VaultWatcher> {
     Ok(debouncer)
 }
 
-/// A file made at its path, not renamed or moved there. The app's own renames and saves
-/// arrive as renames (a save writes a temp file and renames it over the note), so this is
-/// another program's file, even one deleted and made again with the same text and time.
-fn made_there(kind: &EventKind) -> bool {
-    matches!(kind, EventKind::Create(_))
-}
-
-fn handle(app: &AppHandle, root: &Path, paths: BTreeSet<PathBuf>, created: &BTreeSet<PathBuf>) {
+fn handle(app: &AppHandle, root: &Path, paths: BTreeSet<PathBuf>) {
     let state = app.state::<AppState>();
     let mut changed = Vec::new();
     let mut external = Vec::new();
@@ -78,9 +69,6 @@ fn handle(app: &AppHandle, root: &Path, paths: BTreeSet<PathBuf>, created: &BTre
                 continue; // .app/, temp files, .git, ...
             }
             if abs.is_file() {
-                if created.contains(&abs) {
-                    vault.on_external_create(&rel); // a late save must not follow into it
-                }
                 if is_note(&rel) && vault.is_online_only(&rel) {
                     let _ = vault.index().upsert_file(root, &rel); // listed, not downloaded
                 } else if is_note(&rel) {
@@ -115,59 +103,6 @@ mod tests {
 
     /// `handle` needs only the changed paths, so the watcher can run without the file-id cache:
     /// a save, and both ends of a rename, still arrive as paths.
-    /// Only a file made at its path ends a late save's alias; the app's own renames and
-    /// saves (a temp file renamed over the note) do not.
-    #[test]
-    fn only_a_created_file_counts_as_made_there() {
-        use notify_debouncer_full::notify::event::{CreateKind, DataChange, ModifyKind, RemoveKind, RenameMode};
-        assert!(made_there(&EventKind::Create(CreateKind::Any)));
-        assert!(made_there(&EventKind::Create(CreateKind::File)));
-        assert!(!made_there(&EventKind::Modify(ModifyKind::Name(RenameMode::To))));
-        assert!(!made_there(&EventKind::Modify(ModifyKind::Data(DataChange::Any))));
-        assert!(!made_there(&EventKind::Remove(RemoveKind::Any)));
-    }
-
-    /// What a save over a note looks like to the watcher: a temp file renamed over it gives
-    /// no create event for the note itself, so a late save's alias stays.
-    #[test]
-    fn a_save_over_a_file_is_not_a_create_at_its_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let note = dir.path().join("b.md");
-        fs::write(&note, "x").unwrap();
-        let (tx, rx) = mpsc::channel();
-        let mut d = new_debouncer_opt::<_, RecommendedWatcher, NoCache>(
-            DEBOUNCE,
-            None,
-            move |res: DebounceEventResult| {
-                if let Ok(events) = res {
-                    for e in events {
-                        let _ = tx.send(e.event.clone());
-                    }
-                }
-            },
-            NoCache,
-            Config::default(),
-        )
-        .unwrap();
-        d.watch(dir.path(), RecursiveMode::Recursive).unwrap();
-        std::thread::sleep(Duration::from_millis(200));
-        let tmp = dir.path().join(".b.md.notevine-tmp");
-        fs::write(&tmp, "y").unwrap();
-        fs::rename(&tmp, &note).unwrap();
-        let mut seen = Vec::new();
-        let end = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < end {
-            if let Ok(e) = rx.recv_timeout(Duration::from_millis(300)) {
-                seen.push(e);
-            }
-        }
-        assert!(seen.iter().any(|e| e.paths.contains(&note)), "the save reaches the note's path: {seen:?}");
-        assert!(
-            !seen.iter().any(|e| made_there(&e.kind) && e.paths.contains(&note)),
-            "a save is not a create at the note's path: {seen:?}"
-        );
-    }
-
     #[test]
     fn without_the_cache_a_save_and_a_rename_still_arrive_as_paths() {
         let dir = tempfile::tempdir().unwrap();

@@ -75,15 +75,15 @@ export interface SaveOutcome {
   warning: string | null;
   /** Another program changed the file; the editor's text was saved to this path instead. */
   conflict: string | null;
-  /** The note was renamed or moved while this save waited; it was saved under this new path. */
+  /** The note was renamed or moved to this path while this save waited; the text went to the conflict copy beside it. */
   moved: string | null;
 }
 
 /** Where a board save went (save_canvas). */
 export interface BoardSaved {
-  /** The board's own path, its new path if it was renamed or moved while the save waited, or a conflict copy. */
+  /** The board's own path, or a conflict copy beside its new path if it was renamed or moved while the save waited. */
   path: string;
-  /** The board changed under its new name since it moved: `path` is a copy beside it. */
+  /** The board was renamed or moved while the save waited: `path` is a copy beside it. */
   conflict: boolean;
 }
 

@@ -36,17 +36,72 @@ import {
   type Side,
 } from "../lib/canvas";
 
+import { queueCanvasSave } from "../lib/canvasSaves";
 import { tx } from "../i18n";
 const DRAG_TYPE = "application/x-notevine-path";
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|bmp)$/i;
 const ZOOM_MIN = 0.1;
 const ZOOM_MAX = 3;
 
-/** Every board save, one after another; settled when none is on its way. */
-let canvasSaves: Promise<void> = Promise.resolve();
-/** Settles when no board save is on its way (for a folder switch to wait on). */
-export function canvasSavesSettled(): Promise<void> {
-  return canvasSaves;
+/**
+ * Board changes that could not be written because their note folder was no longer open
+ * (FR-VLT-07): kept here, never dropped, and saved as a copy beside the board as soon as that
+ * folder is open again ([`saveKeptBoards`]). The toast that tells about one can copy it too.
+ */
+type KeptBoard = { root: string; path: string; text: string; at: Date };
+const kept: KeptBoard[] = [];
+let watchingFolder = false;
+
+function keepBoard(root: string, path: string, text: string) {
+  kept.push({ root, path, text, at: new Date() });
+  if (!watchingFolder) {
+    watchingFolder = true;
+    useApp.subscribe((s, prev) => {
+      if (s.vault?.root !== prev.vault?.root) void saveKeptBoards();
+    });
+  }
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/** Saves every kept board of the folder now open as a new board beside it. */
+async function saveKeptBoards() {
+  const root = useApp.getState().vault?.root;
+  const { toast, refreshTree, openCanvas } = useApp.getState();
+  // Taken out while saved, so a second folder change meanwhile does not save one twice.
+  const mine = kept.filter((k) => k.root === root);
+  for (const k of mine) kept.splice(kept.indexOf(k), 1);
+  for (const k of mine) {
+    const slash = k.path.lastIndexOf("/");
+    const dir = slash < 0 ? "" : k.path.slice(0, slash);
+    const stem = k.path.slice(slash + 1).replace(/\.canvas$/i, "");
+    const d = k.at;
+    const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}${pad(d.getMinutes())}`;
+    try {
+      if (useApp.getState().vault?.root !== root) throw null; // switched again: keep it for next time
+      let copy: string | null = null;
+      for (let n = 1; !copy; n++) {
+        const name = `${stem} (저장 못 한 변경 ${stamp})${n > 1 ? ` ${n}` : ""}`;
+        copy = await api.createCanvas(dir, name).catch((e: { code?: string }) => {
+          if (e?.code !== "already_exists" || n >= 50) throw e;
+          return null; // a board of that name is there: try the next number
+        });
+      }
+      if (useApp.getState().vault?.root !== root) throw null;
+      await api.saveCanvas(copy, k.text);
+      const saved = copy;
+      toast(tx("저장하지 못했던 캔버스 변경을 \"{0}\"로 저장했습니다", saved), "info", {
+        label: tx("열기"),
+        run: () => {
+          if (useApp.getState().vault?.root === root) openCanvas(saved);
+        },
+      });
+      await refreshTree();
+    } catch (e) {
+      kept.push(k); // still kept: tried again the next time this folder opens
+      if (e !== null) toast(tx("캔버스를 저장하지 못했습니다: {0}", errorMessage(e)), "error");
+    }
+  }
 }
 
 type View = { x: number; y: number; zoom: number };
@@ -79,51 +134,61 @@ export function CanvasView({ path }: { path: string }) {
   const timer = useRef<number | undefined>(undefined);
   /** Goes up each time this board stops being shown (closed, or another path shown here). */
   const generation = useRef(0);
+  /** The note folder this board was opened from: its saves belong there and nowhere else. */
+  const home = useRef<string | null>(useApp.getState().vault?.root ?? null);
   boardRef.current = board;
   viewRef.current = view;
   const name = path.split("/").pop()!.replace(/\.canvas$/i, "");
 
   /**
-   * Saves the board. Saves of every board run one after another (`canvasSaves`), so a flush
-   * waits for one still on its way, also one started before the folder switch began.
+   * Saves the board. Saves of every board run one after another (`queueCanvasSave`), so a
+   * flush, and a folder switch (`canvasSavesSettled`), waits for one still on its way.
    */
   function save(): Promise<void> {
     window.clearTimeout(timer.current);
-    // Which folder and which showing of the board this save belongs to, taken now: a late
-    // answer must not move a board of another folder, or one shown again since, to this copy.
-    const root = useApp.getState().vault?.root ?? null;
+    // Which folder and which showing of the board this save belongs to: a late answer must
+    // not move a board of another folder, or one shown again since, to this copy.
+    const root = home.current;
     const gen = generation.current;
-    const run = canvasSaves.then(() => saveNow(root, gen));
-    canvasSaves = run.catch(() => {});
-    return run;
+    return queueCanvasSave(() => saveNow(root, gen));
   }
 
   async function saveNow(root: string | null, gen: number) {
     const b = boardRef.current;
     if (!dirty.current || !b) return;
+    dirty.current = false;
     if ((useApp.getState().vault?.root ?? null) !== root) {
-      // The folder changed before this save could start: `path` would name a file of the other
-      // folder, so nothing is written there (FR-VLT-07).
-      dirty.current = false;
-      toast(tx("캔버스를 저장하지 못했습니다: {0}", tx("노트 폴더가 바뀌었습니다")), "error");
+      // The board's folder is no longer open: `path` would name a file of the other folder, so
+      // nothing is written there (FR-VLT-07). The changes are kept, not dropped, and saved
+      // beside the board when its folder is open again.
+      const text = serializeCanvas(b);
+      if (root === null) {
+        toast(tx("캔버스를 저장하지 못했습니다: {0}", tx("노트 폴더가 바뀌었습니다")), "error", copyAction(text));
+        return;
+      }
+      keepBoard(root, path, text);
+      toast(
+        tx("노트 폴더가 바뀌어 캔버스 \"{0}\"를 저장하지 못했습니다. 변경 내용은 보관해 두었다가 \"{1}\" 폴더를 다시 열면 사본으로 저장합니다", path, root),
+        "error",
+        copyAction(text),
+      );
       return;
     }
-    dirty.current = false;
     try {
       const saved = await api.saveCanvas(path, serializeCanvas(b));
       if (saved.conflict) {
-        // The board was renamed while this waited and changed under its new name since:
-        // this board's changes are in a copy beside it, so nothing is left to save here.
+        // The board was renamed or moved while this waited: its changes went to a copy beside
+        // the board's new path, never over it, so nothing is left to save here.
         // A board still shown at the old path moves to the copy, or every later change
         // would make another copy (NFR-REL-02).
         const { refreshTree, openCanvas } = useApp.getState();
         if (!stillShown(root, gen)) {
           // Another folder (or another showing of this board) is up now: its board of the
           // same name is not this one. Only say where the copy went.
-          toast(tx("캔버스가 그사이 다른 곳에서 바뀌었습니다. 내 변경은 \"{0}\" 폴더의 \"{1}\"로 저장했습니다", root ?? "", saved.path), "error");
+          toast(tx("캔버스 이름이나 위치가 그사이 바뀌었습니다. 내 변경은 \"{0}\" 폴더의 \"{1}\"로 따로 저장했습니다", root ?? "", saved.path), "error");
           return;
         }
-        toast(tx("캔버스가 그사이 다른 곳에서 바뀌었습니다. 내 변경은 \"{0}\"로 저장했습니다", saved.path), "error", {
+        toast(tx("캔버스 이름이나 위치가 그사이 바뀌었습니다. 내 변경은 \"{0}\"로 따로 저장했습니다", saved.path), "error", {
           label: tx("열기"),
           run: () => {
             if ((useApp.getState().vault?.root ?? null) === root) openCanvas(saved.path);
@@ -138,6 +203,16 @@ export function CanvasView({ path }: { path: string }) {
     }
   }
 
+  /** Puts the board's text on the clipboard, for a save that could not be written. */
+  function copyAction(text: string) {
+    return {
+      label: tx("내용 복사"),
+      run: () => {
+        void navigator.clipboard?.writeText(text);
+      },
+    };
+  }
+
   /** True while the folder `root` is open and this board is still the showing `gen`. */
   function stillShown(root: string | null, gen: number) {
     return generation.current === gen && (useApp.getState().vault?.root ?? null) === root;
@@ -146,6 +221,7 @@ export function CanvasView({ path }: { path: string }) {
   // Load, then show every card. Save what is left when the board closes.
   useEffect(() => {
     let live = true;
+    home.current = useApp.getState().vault?.root ?? null;
     api
       .readNote(path)
       .then((text) => {
