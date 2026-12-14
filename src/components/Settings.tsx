@@ -112,7 +112,8 @@ function SettingsDialog({ close }: { close: () => void }) {
                     value={getLang()}
                     onChange={async (e) => {
                       const lang = e.target.value as Lang;
-                      await useApp.getState().flushEditor();
+                      // The window reloads: unsaved edits are saved first, or kept aside if the user goes on.
+                      if (!(await useApp.getState().flushOrAsk())) return;
                       await saveConfig({ ...config, language: lang });
                       setLang(lang);
                     }}

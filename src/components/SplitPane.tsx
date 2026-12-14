@@ -21,10 +21,7 @@ export function SplitPane({ path }: { path: string }) {
           className="icon-btn"
           title={tx("왼쪽(지금 탭)에서 열기")}
           aria-label={tx("왼쪽에서 열기")}
-          onClick={() => {
-            closeSplit();
-            openNote(path);
-          }}
+          onClick={() => void closeSplit().then((ok) => ok && openNote(path))}
         >
           ⇤
         </button>

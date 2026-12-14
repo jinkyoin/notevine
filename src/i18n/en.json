@@ -1032,5 +1032,19 @@
  "새 비밀번호": "New password",
  "비밀번호 확인": "Confirm password",
  "확인": "OK",
- "YouTube 영상": "YouTube video"
+ "YouTube 영상": "YouTube video",
+ "저장하지 못한 편집": "Unsaved edits",
+ "저장하지 못한 편집이 있습니다. 저장하지 않고 진행할까요?\n\n진행하면 지금 글은 따로 보관했다가 그 노트를 다시 열 때 되살릴 수 있습니다.": "Some edits could not be saved. Go on without saving them?\n\nIf you go on, the text is kept aside and can be restored when you open the note again.",
+ "저장하지 않고 진행": "Go on without saving",
+ "저장하지 못한 글을 따로 보관하지도 못했습니다: {0}": "Could not keep the unsaved text aside either: {0}",
+ "저장하지 못한 글": "Unsaved text",
+ "이 노트에 저장하지 못하고 따로 보관한 글이 있습니다 ({0}). 그 글로 바꿀까요?\n\n바꾸면 지금 글은 히스토리에 남고, 실행 취소(Ctrl+Z)로 되돌릴 수 있습니다. 취소하면 보관한 글을 그대로 두고 다음에 이 노트를 열 때 다시 묻습니다.": "This note has text that could not be saved and was kept aside ({0}). Replace the note's text with it?\n\nThe current text stays in the history, and Undo (Ctrl+Z) brings it back. Cancel keeps the text aside and asks again the next time you open this note.",
+ "보관한 글로 바꾸기": "Restore kept text",
+ "저장하지 못한 글을 따로 보관하지도 못해 진행하지 않았습니다. 디스크 공간을 확인한 뒤 다시 저장하세요": "The unsaved text could not be kept aside either, so nothing changed. Check the free disk space and save again",
+ "따로 보관한 글 {0}개를 새 위치로 옮기지 못해 옛 이름에 그대로 두었습니다. 다음 실행 때 다시 옮깁니다": "{0} kept text(s) could not follow to the new place and stay under the old name. They are moved again on the next run",
+ "이 노트로 옮겨 온, 저장하지 못하고 따로 보관한 글이 하나 더 있습니다 ({0}). 새 노트로 꺼낼까요?\n\n취소하면 그대로 두고 다음에 이 노트를 열 때 다시 묻습니다.": "There is another text that could not be saved and was kept aside, which came here when a note moved onto this name ({0}). Take it out as a new note?\n\nCancel keeps it and asks again the next time you open this note.",
+ "새 노트로 꺼내기": "Take out as a new note",
+ "{0} (보관한 글)": "{0} (kept text)",
+ "보관한 글을 새 노트로 꺼내지 못했습니다: {0}": "Could not take the kept text out as a new note: {0}",
+ "보관한 글을 새 노트로 꺼냈습니다: {0}": "Took the kept text out as a new note: {0}"
 }
