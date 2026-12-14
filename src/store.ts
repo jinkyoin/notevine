@@ -42,6 +42,7 @@ import {
 
 import { nextAfterClose, samePath } from "./lib/rail";
 import { dropSnapshot, keepSnapshot, takeSnapshot, type VaultSnapshot } from "./lib/vaultMemory";
+import { moveDrafts } from "./lib/drafts";
 import { useAi } from "./aiStore";
 
 import { dateLocale, tx } from "./i18n";
@@ -142,8 +143,11 @@ export type Flush = (force?: boolean) => Promise<boolean | void>;
 export interface UnsavedHooks {
   /** True while there are edits not yet saved, or a save is still running. */
   pending(): boolean;
-  /** The user chose to go on without saving: keep the text aside (drafts) and stop saving it. */
-  discard(): void;
+  /**
+   * The user chose to go on without saving: keep the text aside (drafts) and stop saving it.
+   * False: it could not be kept either; the edits stay unsaved and nothing may go on.
+   */
+  discard(): boolean;
 }
 
 interface AppStore {
@@ -393,9 +397,19 @@ const flushBoth: Flush = async (force) => {
   return saved.every((s) => s !== false);
 };
 // Whether each editor has edits not yet on disk. An editor that doesn't tell (the canvas) counts as saved.
-const noUnsaved: UnsavedHooks = { pending: () => false, discard: () => {} };
+const noUnsaved: UnsavedHooks = { pending: () => false, discard: () => true };
 let unsavedMain = noUnsaved;
 let unsavedSide = noUnsaved;
+/** The save question being decided: one at a time, the next move waits for its answer. */
+let deciding: Promise<boolean> | null = null;
+function decide(run: () => Promise<boolean>): Promise<boolean> {
+  if (deciding) return deciding.then(() => decide(run));
+  const p: Promise<boolean> = run().finally(() => {
+    if (deciding === p) deciding = null;
+  });
+  deciding = p;
+  return p;
+}
 
 export const useApp = create<AppStore>((set, get) => {
   /** Tells about conflict copies the drive's app made since the last look. */
@@ -420,8 +434,13 @@ export const useApp = create<AppStore>((set, get) => {
       tx("저장하지 않고 진행"),
       { focusCancel: true },
     );
-    if (go) which.forEach((u) => u.discard());
-    return go;
+    if (!go) return false;
+    // Every editor's text must be kept aside before anything goes on (none may be skipped).
+    if (!which.map((u) => u.discard()).every(Boolean)) {
+      get().toast(tx("저장하지 못한 글을 따로 보관하지도 못해 진행하지 않았습니다. 디스크 공간을 확인한 뒤 다시 저장하세요"), "error");
+      return false;
+    }
+    return true;
   };
 
   /**
@@ -429,6 +448,7 @@ export const useApp = create<AppStore>((set, get) => {
    * unsaved, as before; else after the save, and when that fails only if the user says to go on.
    */
   const leave = (go: () => void, side = false): Promise<boolean> => {
+    if (deciding) return deciding.then(() => leave(go, side));
     const which = side ? [unsavedSide] : [unsavedMain, unsavedSide];
     const flush = side ? flushSide : get().flushEditor;
     if (!which.some((u) => u.pending())) {
@@ -436,13 +456,15 @@ export const useApp = create<AppStore>((set, get) => {
       go();
       return Promise.resolve(true);
     }
-    return flush()
-      .then((r) => r !== false, () => false)
-      .then((saved) => saved || askDiscard(which))
-      .then((ok) => {
-        if (ok) go();
-        return ok;
-      });
+    return decide(() =>
+      flush()
+        .then((r) => r !== false, () => false)
+        .then((saved) => saved || askDiscard(which))
+        .then((ok) => {
+          if (ok) go();
+          return ok;
+        }),
+    );
   };
 
   /** Runs a backend call and reports failures as an error toast. */
@@ -480,6 +502,9 @@ export const useApp = create<AppStore>((set, get) => {
   }
 
   async function afterRelocate(from: string, to: string) {
+    // Text kept aside for a note (or the notes of a folder) follows it.
+    const root = get().vault?.root;
+    if (root) moveDrafts(root, from, to);
     // Set the new paths before the tree refresh so they aren't reported as deleted.
     if (get().tabs.length || get().openPath) applyTabs(remapTabs(tabState(), (p) => remapPath(p, from, to)));
     // Folders that were open stay open under their new path.
@@ -781,6 +806,9 @@ export const useApp = create<AppStore>((set, get) => {
       const cur = get().vault;
       const target = path ?? cur?.root;
       if (!target) return;
+      // Closing the shown folder: settle its unsaved edits before the rail changes, so cancelling
+      // leaves everything as it was, and a later failed open is not taken for a cancel.
+      if (cur && samePath(cur.root, target) && !(await get().flushOrAsk())) return;
       const temp = get().tempVault;
       if (temp && samePath(temp, target)) {
         // Back to the rail: the folder shown there last, else its first one, else the start screen.
@@ -1509,12 +1537,14 @@ export const useApp = create<AppStore>((set, get) => {
       set({ flushEditor: flushBoth });
     },
 
-    async flushOrAsk() {
-      const saved = await get().flushEditor().then(
-        (r) => r !== false,
-        () => false,
-      );
-      return saved || askDiscard([unsavedMain, unsavedSide]);
+    flushOrAsk() {
+      return decide(async () => {
+        const saved = await get().flushEditor().then(
+          (r) => r !== false,
+          () => false,
+        );
+        return saved || askDiscard([unsavedMain, unsavedSide]);
+      });
     },
 
     setEditing(editing) {

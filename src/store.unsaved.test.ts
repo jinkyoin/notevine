@@ -7,12 +7,13 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 import { api, type TreeNode, type VaultInfo } from "./api";
 import { DEFAULT_CONFIG, useApp } from "./store";
 import { clearSnapshots } from "./lib/vaultMemory";
+import { draftToOffer, keepDraft } from "./lib/drafts";
 
 const note = (path: string): TreeNode => ({ name: path, path, kind: "note", mtime: 0 });
 const info = (root: string): VaultInfo => ({ root, name: "v", drive: null, store_dir: "", store_on_this_pc: false, store_warning: null });
 
 /** An editor whose save fails: it has unsaved edits, and counts how often they were let go. */
-function failingEditor(side = false) {
+function failingEditor(side = false, canKeep = true) {
   const editor = { discarded: 0, saves: 0 };
   useApp.getState().setFlushEditor(
     async () => {
@@ -20,7 +21,14 @@ function failingEditor(side = false) {
       return false;
     },
     side,
-    { pending: () => true, discard: () => void editor.discarded++ },
+    {
+      pending: () => editor.discarded === 0,
+      discard: () => {
+        if (!canKeep) return false;
+        editor.discarded++;
+        return true;
+      },
+    },
   );
   return editor;
 }
@@ -80,7 +88,7 @@ describe("leaving a note whose edits could not be saved", () => {
 
   it("does not ask when the save works", async () => {
     useApp.getState().openNote("a.md");
-    useApp.getState().setFlushEditor(async () => true, false, { pending: () => true, discard: () => {} });
+    useApp.getState().setFlushEditor(async () => true, false, { pending: () => true, discard: () => true });
     useApp.getState().openNote("b.md");
     await vi.waitFor(() => expect(useApp.getState().openPath).toBe("b.md"));
     expect(useApp.getState().confirm).toBeNull();
@@ -208,5 +216,63 @@ describe("leaving a note whose edits could not be saved", () => {
     await answer(true);
     expect(await yes).toBe(true);
     expect(ed.discarded).toBe(1);
+  });
+
+  it("does not go on when the unsaved text cannot be kept aside either", async () => {
+    useApp.getState().openNote("a.md");
+    failingEditor(false, false);
+    useApp.getState().openNote("b.md");
+    await answer(true);
+    await settle();
+    expect(useApp.getState().openPath).toBe("a.md");
+    expect(useApp.getState().toasts.slice(-1)[0]).toMatchObject({ kind: "error" });
+    const lang = useApp.getState().flushOrAsk();
+    await answer(true);
+    expect(await lang).toBe(false);
+  });
+
+  it("asks one question at a time: a second move waits for the first answer", async () => {
+    useApp.getState().openNote("a.md");
+    failingEditor();
+    let asked = 0;
+    // Every question counts, also one that pushes another aside.
+    const stop = useApp.subscribe((st, prev) => void (st.confirm && st.confirm !== prev.confirm && asked++));
+    useApp.getState().openNote("b.md");
+    useApp.getState().openNote("c.md");
+    await answer(true);
+    await vi.waitFor(() => expect(useApp.getState().openPath).toBe("c.md"));
+    await settle();
+    stop();
+    // The first answer kept the text aside; the second move then had nothing unsaved to ask about.
+    expect(asked).toBe(1);
+    expect(useApp.getState().confirm).toBeNull();
+  });
+
+  it("moves a note's kept text along with a rename", async () => {
+    vi.spyOn(api, "renameEntry").mockResolvedValue("새.md");
+    vi.spyOn(api, "listTree").mockResolvedValue(["새.md", "b.md"].map(note));
+    useApp.setState({ config: { ...DEFAULT_CONFIG, update_links_on_rename: false } });
+    keepDraft("D:/v", "a.md", "보관한 글", 1);
+    await useApp.getState().rename("a.md", "새");
+    expect(draftToOffer("D:/v", "a.md", "")).toBeNull();
+    expect(draftToOffer("D:/v", "새.md", "")?.text).toBe("보관한 글");
+    localStorage.clear();
+  });
+
+  it("closing the shown folder on the rail, cancelled, leaves the rail and asks once", async () => {
+    const remove = vi.spyOn(api, "railRemove").mockResolvedValue({ entries: [], active: null });
+    const open = vi.spyOn(api, "openVault").mockResolvedValue(info("D:/w"));
+    useApp.setState({ rail: [{ path: "D:/v", name: "v" }, { path: "D:/w", name: "w" }] });
+    failingEditor();
+    let asked = 0;
+    const stop = useApp.subscribe((st, prev) => void (st.confirm && !prev.confirm && asked++));
+    const closing = useApp.getState().closeRailVault();
+    await answer(false);
+    await closing;
+    stop();
+    expect(asked).toBe(1);
+    expect(remove).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(useApp.getState().rail.map((e) => e.path)).toEqual(["D:/v", "D:/w"]);
   });
 });

@@ -1039,5 +1039,6 @@
  "저장하지 못한 글을 따로 보관하지도 못했습니다: {0}": "Could not keep the unsaved text aside either: {0}",
  "저장하지 못한 글": "Unsaved text",
  "이 노트에 저장하지 못하고 따로 보관한 글이 있습니다 ({0}). 그 글로 바꿀까요?\n\n바꾸면 지금 글은 히스토리에 남고, 실행 취소(Ctrl+Z)로 되돌릴 수 있습니다. 취소하면 보관한 글을 그대로 두고 다음에 이 노트를 열 때 다시 묻습니다.": "This note has text that could not be saved and was kept aside ({0}). Replace the note's text with it?\n\nThe current text stays in the history, and Undo (Ctrl+Z) brings it back. Cancel keeps the text aside and asks again the next time you open this note.",
- "보관한 글로 바꾸기": "Restore kept text"
+ "보관한 글로 바꾸기": "Restore kept text",
+ "저장하지 못한 글을 따로 보관하지도 못해 진행하지 않았습니다. 디스크 공간을 확인한 뒤 다시 저장하세요": "The unsaved text could not be kept aside either, so nothing changed. Check the free disk space and save again"
 }
