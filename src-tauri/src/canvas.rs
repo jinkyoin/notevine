@@ -47,7 +47,7 @@ pub fn save_in(v: &Vault, rel: &str, content: &str) -> AppResult<()> {
         return Err(AppError::InvalidName(rel.to_string()));
     }
     serde_json::from_str::<serde_json::Value>(content)?;
-    v.save_text(rel, content)
+    v.save_board(rel, content).map(|_| ())
 }
 
 /// Points cards at `to` where they showed `from` (a note, or anything inside a moved

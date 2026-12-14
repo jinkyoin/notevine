@@ -75,6 +75,8 @@ export interface SaveOutcome {
   warning: string | null;
   /** Another program changed the file; the editor's text was saved to this path instead. */
   conflict: string | null;
+  /** The note was renamed or moved while this save waited; it was saved under this new path. */
+  moved: string | null;
 }
 
 export interface VaultChanged {
