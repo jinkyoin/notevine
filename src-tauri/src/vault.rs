@@ -912,6 +912,19 @@ pub(crate) fn temp_name(name: &str) -> String {
     format!(".{name}.{}-{:016x}.notevine-tmp", std::process::id(), h.finish())
 }
 
+/// Replaces the file at `path` with `bytes` through a flushed temp file and a rename, so a
+/// crash leaves the old or the new file, never a cut one. For app files outside the notes.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(temp_name(&name));
+    let written =
+        drive::retry_locked(|| write_synced(&tmp, bytes)).and_then(|()| drive::retry_locked(|| fs::rename(&tmp, path)));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
 /// Writes `bytes` to `path` and flushes them to the disk before returning.
 fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
