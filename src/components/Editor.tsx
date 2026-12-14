@@ -23,14 +23,19 @@ import { colorSpans } from "../editor/colors";
 import { koDate } from "../editor/koDate";
 import { toggleTask } from "../lib/renderNote";
 import { viewKey } from "../lib/vaultMemory";
+import { takeOutKept } from "../lib/keptNote";
+import { draftToOffer, dropDraft, extraDrafts, keepDraft, pruneDrafts, retryDraftMoves, type Draft } from "../lib/drafts";
+import { createSaver } from "../lib/noteSaver";
 import { switchGuard } from "../editor/switchGuard";
 import { installNoteZoom, onNoteZoom } from "../lib/noteZoom";
 import { FormatBar, ModeSwitch, type FormatAction } from "./FormatBar";
 import { NoteView } from "./NoteView";
 import { NoteTags } from "./NoteTags";
 
-import { tx } from "../i18n";
+import { dateLocale, tx } from "../i18n";
 const SAVE_DELAY_MS = 1000;
+/** Old drafts are cleared once a run, when the first note opens. */
+let draftsPruned = false;
 const DOC_TEXT_DELAY_MS = 250;
 
 /** Smallest single change turning `a` into `b`, so the cursor and undo history stay sensible. */
@@ -204,9 +209,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
   useEffect(() => {
     let view: EditorView | null = null;
     let timer: number | undefined;
-    let dirty = false;
     let disposed = false;
-    let saving: Promise<boolean> = Promise.resolve(true);
     let docTimer: number | undefined;
     // The right pane leaves the shared hooks alone: they belong to the main editor.
     const { setDocText, setEditText, setEditorApi } = side
@@ -214,12 +217,46 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       : useApp.getState();
     const scrollEl = scroller.current;
     // Taken now: by cleanup another note folder may already be open (FR-VLT-07).
-    const memoryKey = viewKey(useApp.getState().vault?.root ?? "", path);
+    const root = useApp.getState().vault?.root ?? "";
+    const memoryKey = viewKey(root, path);
+    /** Puts text that could not be written aside, to offer when the note opens again (NFR-REL-01). */
+    const keepAside = (text: string, gen: number) => {
+      const r = keepDraft(root, path, text, gen);
+      if (r === "failed") toast(tx("저장하지 못한 글을 따로 보관하지도 못했습니다: {0}", noteTitle(path)), "error");
+      return r;
+    };
     // Read on scroll: by cleanup the editor may already be off the page and read as 0.
     let top = 0;
     const onScroll = () => scrollEl && (top = scrollEl.scrollTop);
     scrollEl?.addEventListener("scroll", onScroll, { passive: true });
     const publishText = () => view && setDocText(view.state.doc.toString());
+
+    // The save queue (lib/noteSaver): one write at a time, edits numbered so the newest text wins.
+    const saver = createSaver({
+      text: () => view?.state.doc.toString() ?? null,
+      write: async (text, force) => {
+        const { warning, conflict } = await api.writeNote(path, text, force);
+        if (warning && !historyWarned) {
+          historyWarned = true;
+          toast(tx("노트는 저장했지만 히스토리·인덱스를 갱신하지 못했습니다: {0}", warning), "error");
+        }
+        if (conflict) {
+          // Disk kept the other program's version; show it and point to our copy (NFR-REL-02).
+          const { refreshTree, openNote } = useApp.getState();
+          toast(tx("다른 프로그램이 이 노트를 동시에 고쳤습니다. 내 변경은 \"{0}\"로 저장했습니다", conflict), "error", {
+            label: tx("열기"),
+            run: () => openNote(conflict),
+          });
+          await refreshTree();
+          if (!disposed && !saver.dirty) await reload();
+        }
+        useApp.getState().noteSaved();
+      },
+      keep: keepAside,
+      drop: (gen) => dropDraft(root, path, gen),
+      state: setSaveState,
+      failed: (e) => toast(tx("저장하지 못했습니다: {0}", errorMessage(e)), "error"),
+    });
 
     /** Writes the note. `force` (Ctrl+S, app exit) always lands in a history version. False: it could not be written. */
     const save = (force = false) => {
@@ -227,38 +264,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       // Its change runs the update listener, which marks the note dirty.
       if (view) flushSheetEdits(view);
       window.clearTimeout(timer);
-      if (!view || (!dirty && !force)) return saving;
-      const text = view.state.doc.toString();
-      dirty = false;
-      setSaveState("saving");
-      saving = saving
-        .then(() => api.writeNote(path, text, force))
-        .then(async ({ warning, conflict }) => {
-          if (warning && !historyWarned) {
-            historyWarned = true;
-            toast(tx("노트는 저장했지만 히스토리·인덱스를 갱신하지 못했습니다: {0}", warning), "error");
-          }
-          if (conflict) {
-            // Disk kept the other program's version; show it and point to our copy (NFR-REL-02).
-            const { refreshTree, openNote } = useApp.getState();
-            toast(tx("다른 프로그램이 이 노트를 동시에 고쳤습니다. 내 변경은 \"{0}\"로 저장했습니다", conflict), "error", {
-              label: tx("열기"),
-              run: () => openNote(conflict),
-            });
-            await refreshTree();
-            if (!disposed && !dirty) await reload();
-          }
-          if (!disposed && !dirty) setSaveState("saved");
-          useApp.getState().noteSaved();
-          return true;
-        })
-        .catch((e) => {
-          dirty = true;
-          setSaveState("error");
-          toast(tx("저장하지 못했습니다: {0}", errorMessage(e)), "error");
-          return false;
-        });
-      return saving;
+      return saver.save(force);
     };
 
     /** Replaces the editor text with the file on disk without treating it as an edit. */
@@ -283,7 +289,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       if (s.externalSeq !== prev.externalSeq && s.externalPaths.includes(path)) {
         // A cell being typed in is not "dirty" until written: write it first, so it counts as an unsaved edit.
         if (view) flushSheetEdits(view);
-        if (dirty) return;
+        if (saver.dirty) return;
         reload().catch((e) => toast(tx("노트를 다시 읽지 못했습니다: {0}", errorMessage(e)), "error"));
       }
     });
@@ -388,7 +394,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
                 window.clearTimeout(docTimer);
                 docTimer = window.setTimeout(publishText, DOC_TEXT_DELAY_MS);
                 if (applyingExternal) return;
-                dirty = true;
+                saver.edited();
                 setSaveState("dirty");
                 window.clearTimeout(timer);
                 timer = window.setTimeout(() => save(), useApp.getState().config.autosave_ms || SAVE_DELAY_MS);
@@ -463,6 +469,12 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           if (next !== cur) view.dispatch({ changes: minimalChange(cur, next), userEvent: "input.properties" });
           return true;
         });
+        if (!draftsPruned) {
+          draftsPruned = true;
+          retryDraftMoves(); // drafts that could not follow a renamed note last time
+          pruneDrafts(); // note text does not stay in app data for ever
+        }
+        void offerKept(draftToOffer(root, path, text));
         // A new note opens with its name being typed in the tree; don't steal that focus.
         // Nor after a click in the file tree: the keyboard stays there (Delete on the row).
         const inTree = document.activeElement?.closest(".tree") != null;
@@ -470,7 +482,75 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       })
       .catch((e) => !disposed && setLoadError(errorMessage(e)));
 
-    setFlushEditor((force) => save(force), side);
+    /** Text kept aside when it could not be saved: put it back in, or let it go. */
+    const offerDraft = async (draft: Draft) => {
+      const restore = await useApp
+        .getState()
+        .ask(
+          tx("저장하지 못한 글"),
+          tx(
+            "이 노트에 저장하지 못하고 따로 보관한 글이 있습니다 ({0}). 그 글로 바꿀까요?\n\n바꾸면 지금 글은 히스토리에 남고, 실행 취소(Ctrl+Z)로 되돌릴 수 있습니다. 취소하면 보관한 글을 그대로 두고 다음에 이 노트를 열 때 다시 묻습니다.",
+            new Date(draft.at).toLocaleString(dateLocale()),
+          ),
+          tx("보관한 글로 바꾸기"),
+        );
+      // Not restored (or another question pushed this one aside): kept, and asked again next time.
+      if (!restore || disposed || !view) return;
+      const cur = view.state.doc.toString();
+      view.dispatch({ changes: minimalChange(cur, draft.text), userEvent: "input.restore" });
+      // Kept until a write of the restored text lands: a failed save must not lose it again.
+      saver.restored();
+    };
+
+    /** A text kept for another note that met this one when a note moved onto its name: out as its own note. */
+    const offerExtra = async (key: string, draft: Draft) => {
+      const out = await useApp
+        .getState()
+        .ask(
+          tx("저장하지 못한 글"),
+          tx(
+            "이 노트로 옮겨 온, 저장하지 못하고 따로 보관한 글이 하나 더 있습니다 ({0}). 새 노트로 꺼낼까요?\n\n취소하면 그대로 두고 다음에 이 노트를 열 때 다시 묻습니다.",
+            new Date(draft.at).toLocaleString(dateLocale()),
+          ),
+          tx("새 노트로 꺼내기"),
+        );
+      if (!out || disposed) return;
+      const slash = path.lastIndexOf("/");
+      const stamp = new Date(draft.at).toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
+      const dir = slash < 0 ? "" : path.slice(0, slash);
+      try {
+        // A taken name (two kept in the same second, or a note already there): the next numbered one.
+        const made = await takeOutKept({ key, draft }, `${tx("{0} (보관한 글)", noteTitle(path))} ${stamp}`, (name, text) =>
+          api.createNote(dir, name, text),
+        );
+        await useApp.getState().refreshTree();
+        toast(tx("보관한 글을 새 노트로 꺼냈습니다: {0}", made), "info", { label: tx("열기"), run: () => useApp.getState().openNote(made) });
+      } catch (e) {
+        toast(tx("보관한 글을 새 노트로 꺼내지 못했습니다: {0}", errorMessage(e)), "error");
+      }
+    };
+
+    /** On opening: this note's kept text, then any others kept beside it, one question at a time. */
+    const offerKept = async (draft: Draft | null) => {
+      if (draft) await offerDraft(draft);
+      for (const e of extraDrafts(root, path)) {
+        if (disposed) return;
+        await offerExtra(e.key, e.draft);
+      }
+    };
+
+    setFlushEditor((force) => save(force), side, {
+      pending: () => {
+        if (view) flushSheetEdits(view);
+        return saver.pending();
+      },
+      discard: () => {
+        if (view) flushSheetEdits(view);
+        if (!saver.discard()) return false;
+        window.clearTimeout(timer);
+        return true;
+      },
+    });
 
     return () => {
       if (view) {
@@ -478,7 +558,9 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         viewMemory.set(memoryKey, { anchor: sel.anchor, head: sel.head, top });
       }
       scrollEl?.removeEventListener("scroll", onScroll);
-      void save();
+      if (view) flushSheetEdits(view);
+      window.clearTimeout(timer);
+      void saver.dispose();
       disposed = true;
       window.clearTimeout(docTimer);
       setDocText(null);

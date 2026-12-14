@@ -83,3 +83,19 @@ describe("note folder rail commands", () => {
     off();
   });
 });
+
+describe("swapping the split view's notes", () => {
+  const initial = useApp.getState();
+  afterEach(() => useApp.setState(initial, true));
+
+  it("leaves both panes as they are when an unsaved edit is kept by cancelling", async () => {
+    const off = registerAppCommands();
+    const flushOrAsk = vi.fn(async () => false);
+    useApp.setState({ vault: { root: "D:/a", name: "a" } as never, openPath: "a.md", splitPath: "b.md", tabs: [{ path: "a.md", back: [], forward: [] }] as never, flushOrAsk });
+    runCommand("split.swap");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(flushOrAsk).toHaveBeenCalled();
+    expect(useApp.getState()).toMatchObject({ openPath: "a.md", splitPath: "b.md" });
+    off();
+  });
+});
