@@ -25,11 +25,14 @@ async function drawMermaid(els: HTMLElement[], live: () => boolean) {
   const { default: mermaid } = await import("mermaid");
   if (!live()) return;
   // "strict" sanitizes labels and turns off click handlers and scripts in diagrams.
-  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: isDark() ? "dark" : "default" });
+  // suppressErrorRendering: without it Mermaid draws its own "Syntax error in text" picture
+  // under document.body and leaves it there; we show our own notice instead.
+  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: isDark() ? "dark" : "default", suppressErrorRendering: true });
   for (const el of els) {
+    const id = `nv-mermaid-${++mermaidSeq}`;
     try {
       const source = el.querySelector("code")?.textContent ?? "";
-      const { svg } = await mermaid.render(`nv-mermaid-${++mermaidSeq}`, source);
+      const { svg } = await mermaid.render(id, source);
       if (!live()) return;
       el.innerHTML = svg;
       // Mermaid sizes the diagram with an inline max-width that our color-only style rule
@@ -39,6 +42,11 @@ async function drawMermaid(els: HTMLElement[], live: () => boolean) {
       if (drawn && width) drawn.style.maxWidth = `${Math.ceil(width)}px`;
       el.classList.add("drawn");
     } catch (e) {
+      // With suppressErrorRendering Mermaid removes its scratch elements (#d{id}) itself when
+      // parsing or drawing fails. This is a guard for the failures it does not clean up after,
+      // such as one in addA11yInfo or serializeSvg, so nothing is left under document.body.
+      document.getElementById(`d${id}`)?.remove();
+      document.getElementById(id)?.remove();
       if (!live()) return;
       const msg = document.createElement("p");
       msg.className = "mermaid-error";
