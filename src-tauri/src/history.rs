@@ -10,7 +10,7 @@
 //!   lands in a version and closes the bundle, so the next edit starts a new one.
 
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
@@ -95,6 +95,10 @@ pub fn now_ms() -> i64 {
 impl History {
     pub fn open(file: &Path) -> AppResult<Self> {
         let conn = Connection::open(file)?;
+        // The app and the MCP server write this file at the same time: wait for the other
+        // writer like the search index does, instead of dropping the version (P7). rusqlite
+        // already defaults to 5 s; this keeps it so whatever the library's default becomes.
+        conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -397,5 +401,21 @@ mod tests {
         let s = h.stats().unwrap();
         assert_eq!((s.versions, s.notes), (4, 2));
         assert!(s.stored_bytes > 0);
+    }
+    #[test]
+    fn a_save_waits_while_another_process_writes_history() {
+        // The app and the MCP server write the same history.db. A version must not be
+        // dropped just because the other one held the write lock for a moment (P7).
+        let (dir, h) = history();
+        let other = Connection::open(dir.path().join("history.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        let recorded = h.record("a.md", "x", Origin::App, true);
+        release.join().unwrap();
+        assert!(recorded.is_ok(), "{recorded:?}");
+        assert_eq!(h.list("a.md").unwrap().len(), 1);
     }
 }
