@@ -745,7 +745,7 @@ impl Vault {
             return Err(self.undo_relocate(from, to, moved_before, &plan, None, e));
         }
         for (i, u) in plan.iter().enumerate() {
-            if let Err(e) = self.write_tracked(&u.path, &u.text) {
+            if let Err(e) = self.write_tracked(&u.path, &u.text, &u.before) {
                 return Err(self.undo_relocate(from, to, moved_before, &plan, Some(i), e));
             }
         }
@@ -835,8 +835,20 @@ impl Vault {
 
     /// Writes a note on the app's behalf (not from the editor) and keeps history,
     /// index and known hashes in step.
-    pub(crate) fn write_tracked(&self, rel: &str, content: &str) -> AppResult<()> {
-        self.write_note(rel, content)?;
+    ///
+    /// `before` is the text `content` was made from. Like an editor save
+    /// ([`Self::save_note_from`]) it never writes over a change it didn't see: if the file
+    /// no longer holds `before`, nothing is written and an error comes back (P10).
+    pub(crate) fn write_tracked(&self, rel: &str, content: &str, before: &str) -> AppResult<()> {
+        let base = content_hash(before);
+        // Changed outside since the app last saw it, and the watcher hasn't recorded it yet:
+        // keep that text as a version before it is rewritten (identical text is skipped).
+        if self.known().get(rel) != Some(&base) {
+            self.history.record(rel, before, Origin::External, false)?;
+        }
+        if !self.replace_note(rel, content, Some(&base))? {
+            return Err(relocate_error("다른 프로그램이 방금 고쳤습니다".into()));
+        }
         self.known().insert(rel.to_string(), content_hash(content));
         self.history.record(rel, content, Origin::App, true)?;
         self.index.upsert_file(&self.root, rel)
@@ -1394,6 +1406,37 @@ mod tests {
         // Once the problem is gone the rename goes through.
         assert_eq!(v.rename("a.md", "c", true).unwrap(), "c.md");
         assert_eq!(fs::read_to_string(&d).unwrap(), "[[c]] 디");
+    }
+
+    #[test]
+    fn a_link_fix_never_writes_over_an_outside_edit_made_meanwhile() {
+        // Another program edits a linking note while the rename rewrites it: its edit stays
+        // and the rename is undone rather than half done (P10).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 원래").unwrap();
+        let b = dir.path().join("b.md");
+        let b2 = b.clone();
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || fs::write(b2, "[[a]] 밖에서 고침").unwrap()));
+        let r = v.rename("a.md", "c", true);
+        assert_eq!(fs::read_to_string(&b).unwrap(), "[[a]] 밖에서 고침");
+        assert!(r.is_err());
+        assert!(dir.path().join("a.md").is_file());
+    }
+
+    #[test]
+    fn a_link_fix_keeps_an_unseen_outside_edit_in_history() {
+        // The note was changed outside before the rename and the app hadn't recorded it yet:
+        // that text is kept as a version before its links are rewritten (P10).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 원래").unwrap();
+        fs::write(dir.path().join("b.md"), "[[a]] 밖에서 고침").unwrap();
+        v.rename("a.md", "c", true).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "[[c]] 밖에서 고침");
+        let versions = v.history().list("b.md").unwrap();
+        assert_eq!(versions.len(), 3, "created, outside edit, link fix");
+        assert_eq!(versions[1].origin, Origin::External);
     }
 
     #[test]
