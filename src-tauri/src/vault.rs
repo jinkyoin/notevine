@@ -361,7 +361,12 @@ impl Vault {
         let dir = p.parent().ok_or_else(|| AppError::OutsideVault(rel.to_string()))?;
         fs::create_dir_all(dir)?;
         let tmp = dir.join(format!(".{}.notevine-tmp", file_name(&normalize_rel(rel))));
-        drive::retry_locked(|| fs::write(&tmp, content))?;
+        // The text reaches the disk before the rename makes it the note, so a power cut
+        // right after a save leaves the old or the new text, never an empty file (P8).
+        if let Err(e) = drive::retry_locked(|| write_synced(&tmp, content.as_bytes())) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
         if let Err(e) = drive::retry_locked(|| fs::rename(&tmp, &p)) {
             let _ = fs::remove_file(&tmp);
             return Err(e.into());
@@ -738,6 +743,14 @@ impl Vault {
         self.forget_moved_into(&rel);
         self.index.remove(&rel)
     }
+}
+
+/// Writes `bytes` to `path` and flushes them to the disk before returning.
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = fs::File::create(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
 }
 
 /// The file tree of the folder at `root`. Needs no open vault, so a big folder can be read
