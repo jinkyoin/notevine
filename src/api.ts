@@ -79,6 +79,14 @@ export interface SaveOutcome {
   moved: string | null;
 }
 
+/** Where a board save went (save_canvas). */
+export interface BoardSaved {
+  /** The board's own path, its new path if it was renamed or moved while the save waited, or a conflict copy. */
+  path: string;
+  /** The board changed under its new name since it moved: `path` is a copy beside it. */
+  conflict: boolean;
+}
+
 export interface VaultChanged {
   changed: string[];
   external: string[];
@@ -560,7 +568,7 @@ export const api = {
   aiCancel: (requestId: string) => invoke<boolean>("ai_cancel", { requestId }),
   /** Makes an empty `.canvas` board in `dir`; returns its path. */
   createCanvas: (dir: string, name?: string) => invoke<string>("create_canvas", { dir, name: name ?? null }),
-  saveCanvas: (path: string, content: string) => invoke<void>("save_canvas", { path, content }),
+  saveCanvas: (path: string, content: string) => invoke<BoardSaved>("save_canvas", { path, content }),
   mcpStatus: () => invoke<McpStatus>("mcp_status"),
   setMcp: (g: McpGrant) => invoke<McpStatus>("set_mcp", { enabled: g.enabled, write: g.write, excluded: g.excluded }),
   deviceTrust: () => invoke<DeviceTrust>("device_trust"),

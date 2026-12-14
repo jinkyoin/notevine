@@ -80,7 +80,20 @@ export function CanvasView({ path }: { path: string }) {
     if (!dirty.current || !b) return;
     dirty.current = false;
     try {
-      await api.saveCanvas(path, serializeCanvas(b));
+      const saved = await api.saveCanvas(path, serializeCanvas(b));
+      if (saved.conflict) {
+        // The board was renamed while this waited and changed under its new name since:
+        // this board's changes are in a copy beside it, so nothing is left to save here.
+        // A board still shown at the old path moves to the copy, or every later change
+        // would make another copy (NFR-REL-02).
+        const { refreshTree, openCanvas } = useApp.getState();
+        toast(tx("캔버스가 그사이 다른 곳에서 바뀌었습니다. 내 변경은 \"{0}\"로 저장했습니다", saved.path), "error", {
+          label: tx("열기"),
+          run: () => openCanvas(saved.path),
+        });
+        await refreshTree();
+        if (useApp.getState().canvasView === path) openCanvas(saved.path);
+      }
     } catch (e) {
       dirty.current = true;
       toast(tx("캔버스를 저장하지 못했습니다: {0}", errorMessage(e)), "error");

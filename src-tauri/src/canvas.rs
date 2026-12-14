@@ -11,7 +11,7 @@ use tauri::State;
 use crate::commands::{AppState, with_vault};
 use crate::error::{AppError, AppResult};
 use crate::paths::{file_name, is_hidden, join_rel, normalize_rel, to_rel, validate_name};
-use crate::vault::Vault;
+use crate::vault::{BoardSaved, Vault};
 
 const EXT: &str = ".canvas";
 const UNTITLED: &str = "제목 없는 캔버스";
@@ -42,12 +42,14 @@ pub fn create_in(v: &Vault, dir_rel: &str, name: Option<&str>) -> AppResult<Stri
 
 /// Saves a board. Only `.canvas` files, and only valid JSON, so a bug in the page
 /// can never write over a note or leave a board the next open can't read.
-pub fn save_in(v: &Vault, rel: &str, content: &str) -> AppResult<()> {
+/// Returns where it went: a board renamed while the save waited is followed, or kept
+/// beside as a conflict copy when it changed there since ([`Vault::save_board`]).
+pub fn save_in(v: &Vault, rel: &str, content: &str) -> AppResult<BoardSaved> {
     if !is_canvas(rel) {
         return Err(AppError::InvalidName(rel.to_string()));
     }
     serde_json::from_str::<serde_json::Value>(content)?;
-    v.save_board(rel, content).map(|_| ())
+    v.save_board(rel, content)
 }
 
 /// Points cards at `to` where they showed `from` (a note, or anything inside a moved
@@ -116,7 +118,7 @@ pub fn create_canvas(state: State<AppState>, dir: String, name: Option<String>) 
 }
 
 #[tauri::command]
-pub fn save_canvas(state: State<AppState>, path: String, content: String) -> AppResult<()> {
+pub fn save_canvas(state: State<AppState>, path: String, content: String) -> AppResult<BoardSaved> {
     with_vault(&state, |v| save_in(v, &path, &content))
 }
 
