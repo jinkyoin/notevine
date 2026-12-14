@@ -42,7 +42,9 @@ async function drawMermaid(els: HTMLElement[], live: () => boolean) {
       if (drawn && width) drawn.style.maxWidth = `${Math.ceil(width)}px`;
       el.classList.add("drawn");
     } catch (e) {
-      // Drop the scratch elements Mermaid may leave under document.body after a failed render.
+      // With suppressErrorRendering Mermaid removes its scratch elements (#d{id}) itself when
+      // parsing or drawing fails. This is a guard for the failures it does not clean up after,
+      // such as one in addA11yInfo or serializeSvg, so nothing is left under document.body.
       document.getElementById(`d${id}`)?.remove();
       document.getElementById(id)?.remove();
       if (!live()) return;
