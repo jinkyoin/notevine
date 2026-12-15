@@ -1057,5 +1057,13 @@
  "보관한 글을 새 노트로 꺼냈습니다: {0}": "Took the kept text out as a new note: {0}",
  "이 부분을 표시하지 못했습니다.": "This part could not be shown.",
  "편집 중이던 글은 따로 보관했습니다. 노트를 다시 열면 되살릴 수 있습니다.": "The text you were editing was kept aside. Open the note again to restore it.",
- "다시 시도": "Try again"
+ "다시 시도": "Try again",
+ "보관하지 못한 글": "Text not kept",
+ "편집 중이던 글을 보관하지 못해 이 화면에만 남아 있습니다. 다시 시도하면 그 글은 사라집니다. [내용 복사]로 먼저 옮겨 두세요.\n\n그래도 다시 시도할까요?": "The text you were editing could not be kept and is only on this screen. Trying again loses it. Move it with [Copy content] first.\n\nTry again anyway?",
+ "버리고 다시 시도": "Discard and try again",
+ "내용을 클립보드에 복사했습니다": "Copied to the clipboard",
+ "복사하지 못했습니다: {0}": "Could not copy: {0}",
+ "이번에도 보관하지 못했습니다. [내용 복사]로 옮겨 두세요.": "Still could not keep it. Move it with [Copy content].",
+ "편집 중이던 글을 보관하지 못했습니다(저장 공간 부족 등). 이 화면에만 남아 있으니 [내용 복사]로 옮기거나 [다시 보관]을 누르세요.": "The text you were editing could not be kept (storage full or similar). It is only on this screen: move it with [Copy content] or press [Keep again].",
+ "다시 보관": "Keep again"
 }

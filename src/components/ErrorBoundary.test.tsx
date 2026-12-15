@@ -12,6 +12,8 @@ vi.mock("../lib/safeHtml", () => ({ safeHtml: (s: string) => s }));
 import { api, type VaultInfo } from "../api";
 import { DEFAULT_CONFIG, useApp } from "../store";
 import { draftToOffer } from "../lib/drafts";
+import { hasUnkept } from "../lib/emergency";
+import { createQuit, flushBeforeQuit } from "../lib/quit";
 import { AreaBoundary } from "./ErrorBoundary";
 import { Editor } from "./Editor";
 
@@ -57,6 +59,7 @@ describe("area error boundaries", () => {
     vi.restoreAllMocks();
     useApp.setState(initial, true);
     localStorage.clear();
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
   });
 
   it("shows an error in the failed area only; the editor beside it keeps working", async () => {
@@ -123,5 +126,99 @@ describe("area error boundaries", () => {
     await act(async () => explode());
     expect(host.textContent).not.toContain("편집 중이던 글은 따로 보관했습니다");
     expect(draftToOffer(vault.root, PATH, "첫 줄\n")).toBeNull();
+  });
+
+  describe("when app data refuses the text (storage full)", () => {
+    const button = (label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === label)!;
+    let full: ReturnType<typeof vi.spyOn>;
+    let asked: string[];
+    let answer: boolean;
+    let copied: string[];
+
+    beforeEach(async () => {
+      asked = [];
+      answer = false;
+      copied = [];
+      useApp.setState({ ask: async (title: string) => (asked.push(title), answer) });
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: async (t: string) => void copied.push(t) },
+        configurable: true,
+      });
+      await act(async () =>
+        root.render(
+          <AreaBoundary resetKey="a">
+            <Bomb />
+            <Editor path={PATH} />
+          </AreaBoundary>,
+        ),
+      );
+      await wait(0);
+      await type("저장 안 된 글");
+      full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+        throw new Error("QuotaExceededError");
+      });
+      await act(async () => explode());
+    });
+    afterEach(async () => {
+      full.mockRestore();
+      // Settle what a test left, so the next starts with nothing unkept.
+      answer = true;
+      if (hasUnkept()) await act(async () => button("다시 시도")?.click());
+    });
+
+    it("keeps the text in memory, says so, and copies it on request", async () => {
+      expect(draftToOffer(vault.root, PATH, "첫 줄\n")).toBeNull();
+      expect(hasUnkept()).toBe(true);
+      expect(host.textContent).toContain("편집 중이던 글을 보관하지 못했습니다");
+      expect(host.textContent).not.toContain("편집 중이던 글은 따로 보관했습니다");
+      await act(async () => button("내용 복사").click());
+      expect(copied.join()).toContain("첫 줄\n저장 안 된 글");
+    });
+
+    it("keeps it again once app data takes it", async () => {
+      full.mockRestore();
+      await act(async () => button("다시 보관").click());
+      expect(draftToOffer(vault.root, PATH, "첫 줄\n")?.text).toBe("첫 줄\n저장 안 된 글");
+      expect(hasUnkept()).toBe(false);
+      expect(host.textContent).toContain("편집 중이던 글은 따로 보관했습니다");
+    });
+
+    it("asks before trying again, and keeps the text when the user cancels", async () => {
+      await act(async () => button("다시 시도").click());
+      expect(asked).toHaveLength(1);
+      expect(hasUnkept()).toBe(true);
+      expect(host.textContent).toContain("편집 중이던 글을 보관하지 못했습니다");
+      // Opening something else does not throw it away either.
+      await act(async () =>
+        root.render(
+          <AreaBoundary resetKey="b">
+            <Bomb />
+            <Editor path={PATH} />
+          </AreaBoundary>,
+        ),
+      );
+      expect(hasUnkept()).toBe(true);
+      expect(host.textContent).toContain("편집 중이던 글을 보관하지 못했습니다");
+
+      answer = true;
+      await act(async () => button("다시 시도").click());
+      expect(hasUnkept()).toBe(false);
+    });
+
+    it("asks before the app quits", async () => {
+      const confirmDiscard = vi.fn(async () => false);
+      const destroy = vi.fn(async () => {});
+      const quit = createQuit({
+        flush: () => flushBeforeQuit({ flushEditor: async () => true, savesSettled: async () => {} }),
+        locked: () => false,
+        confirmDiscard,
+        holdLocked: async () => {},
+        destroy,
+      });
+      expect(await quit()).toBe("held");
+      expect(confirmDiscard).toHaveBeenCalledOnce();
+      expect(destroy).not.toHaveBeenCalled();
+      expect(hasUnkept()).toBe(true);
+    });
   });
 });

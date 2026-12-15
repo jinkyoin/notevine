@@ -37,15 +37,59 @@ export function snapshotOpenEditors(): Unsaved[] {
   return out;
 }
 
-/** Keeps the texts of editors no longer on the page. Returns how many were kept. Never throws. */
-export function keepDetached(snapshot: Unsaved[]): number {
+/** A text that app data refused (full, none): it lives only here until kept, copied or given up. */
+export interface Unkept {
+  root: string;
+  path: string;
+  text: string;
+}
+
+const unkept = new Set<Unkept>();
+
+/**
+ * Keeps the texts of editors no longer on the page. Ones app data refuses stay in memory
+ * (`unkept`): the error screen shows them, and quitting asks first (lib/quit). Never throws.
+ */
+export function keepDetached(snapshot: Unsaved[]): { kept: number; unkept: Unkept[] } {
   let kept = 0;
+  const left: Unkept[] = [];
   for (const u of snapshot) {
+    let detached: boolean;
     try {
-      if (!u.connected() && keepDraft(u.root, u.path, u.text, nextGen()) === "kept") kept++;
+      detached = !u.connected();
     } catch {
-      // as above
+      detached = true; // can't tell: better kept once too often
+    }
+    if (!detached) continue;
+    const item: Unkept = { root: u.root, path: u.path, text: u.text };
+    if (keepAgain(item)) kept++;
+    else {
+      unkept.add(item);
+      left.push(item);
     }
   }
-  return kept;
+  return { kept, unkept: left };
+}
+
+/** Tries app data again; true once the text is kept there (and no longer only in memory). */
+export function keepAgain(u: Unkept): boolean {
+  let ok = false;
+  try {
+    // "stale": a newer text of the note is kept already, which is no loss either.
+    ok = keepDraft(u.root, u.path, u.text, nextGen()) !== "failed";
+  } catch {
+    ok = false;
+  }
+  if (ok) unkept.delete(u);
+  return ok;
+}
+
+/** The user gave it up (answered the question). */
+export function forgetUnkept(u: Unkept): void {
+  unkept.delete(u);
+}
+
+/** Some text lives only in memory: quitting would lose it. */
+export function hasUnkept(): boolean {
+  return unkept.size > 0;
 }
