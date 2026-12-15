@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::drive::{self, DriveConflict, DriveKind, DriveRoot, Placement};
 use crate::error::{AppError, AppResult};
-use crate::history::{History, Origin};
+use crate::history::{History, MovedHistory, Origin};
 use crate::index::{Index, LinkRef};
 use crate::paths::{
     self, APP_DIR, check_rel, file_name, is_hidden, is_note, join_rel, name_key, normalize_rel, parent_rel,
@@ -578,18 +578,37 @@ impl Vault {
     }
 
     /// Keeps history, index and known hashes attached to a moved note or folder (FR-HIS-07).
-    fn after_move(&self, from: &str, to: &str) -> AppResult<()> {
-        {
-            let mut known = self.known();
-            let prefix = format!("{from}/");
-            let moved: Vec<_> = known.keys().filter(|k| *k == from || k.starts_with(&prefix)).cloned().collect();
-            for k in moved {
-                if let Some(h) = known.remove(&k) {
-                    known.insert(format!("{to}{}", &k[from.len()..]), h);
-                }
+    /// `history` gets what moved in the history, also when a later step fails, for
+    /// [`Self::undo_after_move`].
+    fn after_move(&self, from: &str, to: &str, history: &mut Option<MovedHistory>) -> AppResult<()> {
+        self.move_known(from, to);
+        *history = Some(self.history.rename_path(from, to)?);
+        self.move_index(from, to)
+    }
+
+    /// Puts back what [`Self::after_move`] did, after the file itself is back at `from`. Only
+    /// the history it moved goes back: the rest at `to` is another note's (one deleted
+    /// earlier). The files are what matter, so a failure here does not stop the undo.
+    fn undo_after_move(&self, from: &str, to: &str, history: Option<&MovedHistory>) {
+        self.move_known(to, from);
+        if let Some(moved) = history {
+            let _ = self.history.undo_rename(from, to, moved);
+            // The index was only touched once the history had moved.
+            let _ = self.move_index(to, from);
+        }
+    }
+
+    fn move_known(&self, from: &str, to: &str) {
+        let mut known = self.known();
+        let moved: Vec<_> = known.keys().filter(|k| under(k, from)).cloned().collect();
+        for k in moved {
+            if let Some(h) = known.remove(&k) {
+                known.insert(format!("{to}{}", &k[from.len()..]), h);
             }
         }
-        self.history.rename_path(from, to)?;
+    }
+
+    fn move_index(&self, from: &str, to: &str) -> AppResult<()> {
         self.index.rename(from, to)?;
         // Re-read moved notes: their relative markdown links now resolve from a new
         // folder, and a file renamed to .md only now becomes a note.
@@ -801,12 +820,13 @@ impl Vault {
         }
         let moved_before = self.moved_away().clone();
         self.remember_move(from, to);
-        if let Err(e) = self.after_move(from, to) {
-            return Err(self.undo_relocate(from, to, moved_before, &plan, None, e));
+        let mut history = None;
+        if let Err(e) = self.after_move(from, to, &mut history) {
+            return Err(self.undo_relocate(from, to, moved_before, history.as_ref(), &plan, None, e));
         }
         for (i, u) in plan.iter().enumerate() {
             if let Err(e) = self.write_tracked(&u.path, &u.text, &u.before) {
-                return Err(self.undo_relocate(from, to, moved_before, &plan, Some(i), e));
+                return Err(self.undo_relocate(from, to, moved_before, history.as_ref(), &plan, Some(i), e));
             }
         }
         if update_links {
@@ -834,13 +854,15 @@ impl Vault {
     /// Puts a failed rename/move back: the file or folder first, then the links already
     /// rewritten. `failed` is the plan entry that failed (the ones before it were written; its
     /// own text may have been too, if only its records failed); `None` when no link was
-    /// written yet. Returns the error to show, naming what
-    /// is left if putting back fails too.
+    /// written yet. `history` is what the move took along in the history, `None` when that
+    /// failed. Returns the error to show, naming what is left if putting back fails too.
+    #[allow(clippy::too_many_arguments)]
     fn undo_relocate(
         &self,
         from: &str,
         to: &str,
         moved_before: HashMap<String, String>,
+        history: Option<&MovedHistory>,
         plan: &[LinkUpdate],
         failed: Option<usize>,
         cause: AppError,
@@ -867,9 +889,7 @@ impl Vault {
             };
             return relocate_error(format!("'{to}'(으)로 옮겼지만 {why}. 되돌리지도 못했습니다({e}).{rest}"));
         }
-        // The DB records follow back; the files are what matter, so a failure here is only
-        // a stale index or history path until the next rescan.
-        let _ = self.after_move(to, from);
+        self.undo_after_move(from, to, history);
         *self.moved_away() = moved_before;
         let half_done = left.first().filter(|u| {
             let on_disk = self.abs(&u.before_path).ok().and_then(|p| disk_hash(&p).ok().flatten());
@@ -1966,5 +1986,70 @@ mod tests {
         let out = v.save_note("a.md", "편집기 글", true).unwrap();
         assert!(out.conflict.is_none());
         assert_eq!(fs::read_to_string(dir.path().join("a.md")).unwrap(), "편집기 글");
+    }
+
+    /// Versions of `path`, newest first, as text.
+    fn texts(v: &Vault, path: &str) -> Vec<String> {
+        v.history().list(path).unwrap().iter().map(|m| v.history().content(m.id).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_rename_whose_history_could_not_move_leaves_the_other_notes_history() {
+        // A deleted note left history at the new name. Moving a's history there fails, so
+        // the undo has none to bring back: what is at the new name is the other note's.
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.history().record("c.md", "지운 노트", Origin::App, true).unwrap();
+        rusqlite::Connection::open(dir.path().join(APP_DIR).join("history.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER broken BEFORE UPDATE ON versions WHEN OLD.path = 'a.md'
+                 BEGIN SELECT RAISE(ABORT, 'broken'); END;",
+            )
+            .unwrap();
+        assert!(v.rename("a.md", "c", true).is_err());
+        assert!(dir.path().join("a.md").is_file());
+        assert_eq!(texts(&v, "a.md"), ["본문"]);
+        assert_eq!(texts(&v, "c.md"), ["지운 노트"]);
+        assert!(v.index().has("a.md").unwrap());
+    }
+
+    #[test]
+    fn undoing_a_rename_moves_back_only_the_history_it_moved() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 비").unwrap();
+        v.history().record("c.md", "지운 노트", Origin::App, true).unwrap();
+        let b = dir.path().join("b.md");
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || fs::write(b, "[[a]] 밖에서 고침").unwrap()));
+        assert!(v.rename("a.md", "c", true).is_err());
+        assert!(dir.path().join("a.md").is_file());
+        assert_eq!(texts(&v, "a.md"), ["본문"]);
+        assert_eq!(texts(&v, "c.md"), ["지운 노트"]);
+    }
+
+    #[test]
+    fn undoing_a_folder_move_keeps_both_histories_apart() {
+        // The moved note's own link is rewritten first, which records a version at the new
+        // path. The undo takes that one back too, and leaves (and never rewrites) the
+        // history another note left there, even one still open for bundling.
+        let (dir, v) = vault();
+        v.create_folder("", "f").unwrap();
+        v.create_folder("", "g").unwrap();
+        v.create_note("", Some("y"), "").unwrap();
+        v.create_note("f", Some("a"), "[y](../y.md)").unwrap();
+        v.create_note("", Some("z"), "[a](f/a.md)").unwrap();
+        v.history().record("g/f/a.md", "지운 노트", Origin::App, false).unwrap();
+        v.history().record("g/f/b.md", "지운 노트 2", Origin::App, false).unwrap();
+        let z = dir.path().join("z.md");
+        let z2 = z.clone();
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || set_readonly(&z2, true)));
+        let r = v.move_to("f", "g", true);
+        set_readonly(&z, false);
+        assert!(r.is_err());
+        assert_eq!(texts(&v, "g/f/a.md"), ["지운 노트"]);
+        assert_eq!(texts(&v, "g/f/b.md"), ["지운 노트 2"]);
+        assert_eq!(texts(&v, "f/a.md"), ["[y](../y.md)", "[y](../../y.md)", "[y](../y.md)"]);
+        assert!(texts(&v, "f/b.md").is_empty());
     }
 }
