@@ -11,7 +11,7 @@ vi.mock("../lib/safeHtml", () => ({ safeHtml: (s: string) => s }));
 
 import { api, type VaultInfo } from "../api";
 import { DEFAULT_CONFIG, useApp } from "../store";
-import { draftToOffer } from "../lib/drafts";
+import { draftToOffer, extraDrafts } from "../lib/drafts";
 import { hasUnkept } from "../lib/emergency";
 import { createQuit, flushBeforeQuit } from "../lib/quit";
 import { AreaBoundary } from "./ErrorBoundary";
@@ -24,6 +24,12 @@ Range.prototype.getBoundingClientRect ??= () => new DOMRect();
 
 const vault: VaultInfo = { root: "C:/A", name: "A", drive: null, store_dir: "", store_on_this_pc: false, store_warning: null };
 const PATH = "노트.md";
+
+/** Every text app data holds for the note: its draft, then the ones kept beside it (offered on opening). */
+const keptTexts = () => {
+  const main = draftToOffer(vault.root, PATH, "첫 줄\n")?.text;
+  return [...(main === undefined ? [] : [main]), ...extraDrafts(vault.root, PATH).map((e) => e.draft.text)];
+};
 
 let host: HTMLDivElement;
 let root: Root;
@@ -84,7 +90,7 @@ describe("area error boundaries", () => {
     expect(host.querySelector(".cm-editor")).not.toBeNull();
     // The editor still has its text; nothing is kept aside for it.
     expect(host.textContent).not.toContain("편집 중이던 글은 따로 보관했습니다");
-    expect(draftToOffer(vault.root, PATH, "첫 줄\n")).toBeNull();
+    expect(keptTexts()).toEqual([]);
     await type("계속 입력");
     expect(view().state.doc.toString()).toBe("첫 줄\n입력 중계속 입력");
   });
@@ -104,8 +110,8 @@ describe("area error boundaries", () => {
 
     expect(host.querySelector(".cm-editor")).toBeNull();
     expect(host.textContent).toContain("편집 중이던 글은 따로 보관했습니다");
-    // Offered when the note opens again (Editor → draftToOffer).
-    expect(draftToOffer(vault.root, PATH, "첫 줄\n")?.text).toBe("첫 줄\n저장 안 된 글");
+    // Offered when the note opens again (Editor → extraDrafts).
+    expect(keptTexts()).toEqual(["첫 줄\n저장 안 된 글"]);
 
     const retry = [...host.querySelectorAll("button")].find((b) => b.textContent === "다시 시도")!;
     await act(async () => retry.click());
@@ -125,7 +131,7 @@ describe("area error boundaries", () => {
     await wait(0);
     await act(async () => explode());
     expect(host.textContent).not.toContain("편집 중이던 글은 따로 보관했습니다");
-    expect(draftToOffer(vault.root, PATH, "첫 줄\n")).toBeNull();
+    expect(keptTexts()).toEqual([]);
   });
 
   describe("when app data refuses the text (storage full)", () => {
@@ -167,7 +173,7 @@ describe("area error boundaries", () => {
     });
 
     it("keeps the text in memory, says so, and copies it on request", async () => {
-      expect(draftToOffer(vault.root, PATH, "첫 줄\n")).toBeNull();
+      expect(keptTexts()).toEqual([]);
       expect(hasUnkept()).toBe(true);
       expect(host.textContent).toContain("편집 중이던 글을 보관하지 못했습니다");
       expect(host.textContent).not.toContain("편집 중이던 글은 따로 보관했습니다");
@@ -178,7 +184,7 @@ describe("area error boundaries", () => {
     it("keeps it again once app data takes it", async () => {
       full.mockRestore();
       await act(async () => button("다시 보관").click());
-      expect(draftToOffer(vault.root, PATH, "첫 줄\n")?.text).toBe("첫 줄\n저장 안 된 글");
+      expect(keptTexts()).toEqual(["첫 줄\n저장 안 된 글"]);
       expect(hasUnkept()).toBe(false);
       expect(host.textContent).toContain("편집 중이던 글은 따로 보관했습니다");
     });

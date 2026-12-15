@@ -12,7 +12,7 @@ vi.mock("../lib/safeHtml", () => ({ safeHtml: (s: string) => s }));
 
 import { api, type VaultInfo } from "../api";
 import { DEFAULT_CONFIG, useApp } from "../store";
-import { draftToOffer } from "../lib/drafts";
+import { draftToOffer, extraDrafts } from "../lib/drafts";
 import { forgetUnkept, hasUnkept, unkeptList } from "../lib/emergency";
 import { AreaBoundary } from "./ErrorBoundary";
 import { Editor } from "./Editor";
@@ -25,6 +25,12 @@ Range.prototype.getBoundingClientRect ??= () => new DOMRect();
 
 const vault: VaultInfo = { root: "C:/A", name: "A", drive: null, store_dir: "", store_on_this_pc: false, store_warning: null };
 const PATH = "노트.md";
+
+/** Every text app data holds for the note: its draft, then the ones kept beside it (offered on opening). */
+const keptTexts = () => {
+  const main = draftToOffer(vault.root, PATH, "첫 줄\n")?.text;
+  return [...(main === undefined ? [] : [main]), ...extraDrafts(vault.root, PATH).map((e) => e.draft.text)];
+};
 
 let host: HTMLDivElement;
 let root: Root;
@@ -116,7 +122,7 @@ describe("text only in memory after its error screen is gone", () => {
     expect(notice()).not.toBeNull();
     full.mockRestore();
     await act(async () => button(notice(), "다시 보관")!.click());
-    expect(draftToOffer(vault.root, PATH, "첫 줄\n")?.text).toBe("첫 줄\n저장 안 된 글");
+    expect(keptTexts()).toEqual(["첫 줄\n저장 안 된 글"]);
     expect(hasUnkept()).toBe(false);
     expect(notice()).toBeNull();
   });

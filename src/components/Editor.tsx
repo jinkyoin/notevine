@@ -24,7 +24,7 @@ import { koDate } from "../editor/koDate";
 import { toggleTask } from "../lib/renderNote";
 import { viewKey } from "../lib/vaultMemory";
 import { takeOutKept } from "../lib/keptNote";
-import { draftToOffer, dropDraft, extraDrafts, keepDraft, nextGen, pruneDrafts, retryDraftMoves, type Draft } from "../lib/drafts";
+import { draftToOffer, dropDraft, dropExtraDraft, extraDrafts, keepBeside, keepDraft, pruneDrafts, retryDraftMoves, type Draft } from "../lib/drafts";
 import { saveConflictCopy } from "../lib/noteConflict";
 import { holdUnkept, registerOpenEditor } from "../lib/emergency";
 import { createSaver } from "../lib/noteSaver";
@@ -321,7 +321,8 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           await refreshTree();
         } catch (e) {
           // Not lost: kept aside and offered when the note opens again; Ctrl+Z also brings it back.
-          if (keepAside(mine, nextGen()) === "failed") {
+          // Beside any draft the note has: that one is another version, not to be replaced.
+          if (keepBeside(root, path, mine) === "failed") {
             // Nowhere on disk or in app data: held in memory, to take out again from the notice
             // (UnkeptNotice) and asked about on quit. Never written over the other program's text:
             // the closed editor's last save reports failure instead.
@@ -544,7 +545,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           retryDraftMoves(); // drafts that could not follow a renamed note last time
           pruneDrafts(); // note text does not stay in app data for ever
         }
-        void offerKept(draftToOffer(root, path, text));
+        void offerKept(draftToOffer(root, path, text), text);
         // A new note opens with its name being typed in the tree; don't steal that focus.
         // Nor after a click in the file tree: the keyboard stays there (Delete on the row).
         const inTree = document.activeElement?.closest(".tree") != null;
@@ -572,14 +573,17 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       saver.restored();
     };
 
-    /** A text kept for another note that met this one when a note moved onto its name: out as its own note. */
+    /**
+     * Another text kept for this note beside its draft (a note moved onto its name, a rescue after
+     * an error screen, lib/emergency): out as its own note.
+     */
     const offerExtra = async (key: string, draft: Draft) => {
       const out = await useApp
         .getState()
         .ask(
           tx("저장하지 못한 글"),
           tx(
-            "이 노트로 옮겨 온, 저장하지 못하고 따로 보관한 글이 하나 더 있습니다 ({0}). 새 노트로 꺼낼까요?\n\n취소하면 그대로 두고 다음에 이 노트를 열 때 다시 묻습니다.",
+            "이 노트에 저장하지 못하고 따로 보관한 글이 하나 더 있습니다 ({0}). 새 노트로 꺼낼까요?\n\n취소하면 그대로 두고 다음에 이 노트를 열 때 다시 묻습니다.",
             new Date(draft.at).toLocaleString(dateLocale()),
           ),
           tx("새 노트로 꺼내기"),
@@ -601,11 +605,13 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     };
 
     /** On opening: this note's kept text, then any others kept beside it, one question at a time. */
-    const offerKept = async (draft: Draft | null) => {
+    const offerKept = async (draft: Draft | null, diskText: string) => {
       if (draft) await offerDraft(draft);
       for (const e of extraDrafts(root, path)) {
         if (disposed) return;
-        await offerExtra(e.key, e.draft);
+        // The note holds it already (its last save landed after all): nothing to offer.
+        if (e.draft.text === diskText) dropExtraDraft(e.key);
+        else await offerExtra(e.key, e.draft);
       }
     };
 

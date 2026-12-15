@@ -117,6 +117,27 @@ function writeChecked(key: string, raw: string): boolean {
   }
 }
 
+/**
+ * Keeps `text` for the note without replacing anything kept for it: a text kept already (as its
+ * draft or beside it) counts as kept, a different one goes beside them as an extra (extraDrafts),
+ * offered on its own when the note opens. For texts from elsewhere than the open editor's edits
+ * (an error screen's rescue, lib/emergency): two of them, or one and the note's draft, are
+ * different versions, and the newer must not quietly take the other's place.
+ */
+export function keepBeside(root: string, path: string, text: string, now = Date.now()): KeepResult {
+  const main = keyOf(root, path);
+  const held = [read(main), ...extraDrafts(root, path).map((e) => e.draft)];
+  if (held.some((d) => d?.text === text)) return "kept";
+  let n = 1;
+  try {
+    while (localStorage.getItem(extraKey(main, n)) !== null) n++;
+  } catch {
+    return "failed";
+  }
+  const raw = JSON.stringify({ text, at: now, gen: nextGen() } satisfies Draft);
+  return writeChecked(extraKey(main, n), raw) ? "kept" : "failed";
+}
+
 /** Moves that could not be finished, retried on the next run (retryDraftMoves). */
 const MOVES_KEY = "notevine.draft-moves";
 export interface DraftMove {

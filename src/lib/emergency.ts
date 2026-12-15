@@ -4,7 +4,7 @@
 //
 // 순서: 예외 직후(렌더 단계) 열린 편집기의 글을 찍어 두고(snapshot), 오류 화면으로 바뀐 뒤(커밋 단계)
 // 화면에서 떨어져 나간 편집기의 글만 보관한다(keepDetached). 다른 영역의 멀쩡한 편집기는 그대로 둔다.
-import { keepDraft, nextGen } from "./drafts";
+import { keepBeside } from "./drafts";
 
 /** An open editor's unsaved text. */
 export interface Unsaved {
@@ -105,8 +105,8 @@ export function keepDetached(snapshot: Unsaved[]): { kept: number; unkept: Unkep
 export function keepAgain(u: Unkept): boolean {
   let ok = false;
   try {
-    // "stale": a newer text of the note is kept already, which is no loss either.
-    ok = keepDraft(u.root, u.path, u.text, nextGen()) !== "failed";
+    // Beside whatever is kept for the note already (its draft, another rescue): never in its place.
+    ok = keepBeside(u.root, u.path, u.text) === "kept";
   } catch {
     ok = false;
   }

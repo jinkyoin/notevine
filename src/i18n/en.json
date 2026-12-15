@@ -1050,7 +1050,7 @@
  "보관한 글로 바꾸기": "Restore kept text",
  "저장하지 못한 글을 따로 보관하지도 못해 진행하지 않았습니다. 디스크 공간을 확인한 뒤 다시 저장하세요": "The unsaved text could not be kept aside either, so nothing changed. Check the free disk space and save again",
  "따로 보관한 글 {0}개를 새 위치로 옮기지 못해 옛 이름에 그대로 두었습니다. 다음 실행 때 다시 옮깁니다": "{0} kept text(s) could not follow to the new place and stay under the old name. They are moved again on the next run",
- "이 노트로 옮겨 온, 저장하지 못하고 따로 보관한 글이 하나 더 있습니다 ({0}). 새 노트로 꺼낼까요?\n\n취소하면 그대로 두고 다음에 이 노트를 열 때 다시 묻습니다.": "There is another text that could not be saved and was kept aside, which came here when a note moved onto this name ({0}). Take it out as a new note?\n\nCancel keeps it and asks again the next time you open this note.",
+ "이 노트에 저장하지 못하고 따로 보관한 글이 하나 더 있습니다 ({0}). 새 노트로 꺼낼까요?\n\n취소하면 그대로 두고 다음에 이 노트를 열 때 다시 묻습니다.": "There is another text for this note that could not be saved and was kept aside ({0}). Take it out as a new note?\n\nCancel keeps it and asks again the next time you open this note.",
  "새 노트로 꺼내기": "Take out as a new note",
  "{0} (보관한 글)": "{0} (kept text)",
  "보관한 글을 새 노트로 꺼내지 못했습니다: {0}": "Could not take the kept text out as a new note: {0}",

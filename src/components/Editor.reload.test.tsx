@@ -15,6 +15,7 @@ import { api, type VaultInfo } from "../api";
 import { DEFAULT_CONFIG, useApp } from "../store";
 import { Editor } from "./Editor";
 import * as emergency from "../lib/emergency";
+import { viewKey } from "../lib/vaultMemory";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // jsdom has no layout: CodeMirror's measuring asks ranges for rectangles.
@@ -162,9 +163,11 @@ describe("reloading a note another program changed", () => {
     expect(text()).toBe("첫 줄\n내 입력");
   });
 
-  it("keeps the typed text aside when its copy cannot be written either", async () => {
+  it("keeps the typed text aside when its copy cannot be written either, beside a draft already there", async () => {
     holdReads = true;
     createFails = true;
+    const earlier = localStorage.length;
+    localStorage.setItem("notevine.draft:" + viewKey(vault.root, PATH), JSON.stringify({ text: "먼저 보관한 글", at: Date.now(), gen: 1 }));
     await external("첫 줄\n다른 프로그램\n");
     await wait(0);
     await type("내 입력");
@@ -174,8 +177,8 @@ describe("reloading a note another program changed", () => {
     expect(disk).toBe("첫 줄\n다른 프로그램\n");
     // Offered again when the note opens (lib/drafts), and Ctrl+Z still has it.
     const kept = Object.keys(localStorage).filter((k) => k.startsWith("notevine.draft:"));
-    expect(kept).toHaveLength(1);
-    expect(JSON.parse(localStorage.getItem(kept[0])!).text).toBe("첫 줄\n내 입력");
+    expect(kept).toHaveLength(earlier + 2);
+    expect(kept.map((k) => JSON.parse(localStorage.getItem(k)!).text).sort()).toEqual(["먼저 보관한 글", "첫 줄\n내 입력"]);
     expect(useApp.getState().toasts.some((t) => t.kind === "error" && t.message.includes("따로 저장하지 못했습니다"))).toBe(true);
     await act(() => undo(view()));
     expect(text()).toBe("첫 줄\n내 입력");
