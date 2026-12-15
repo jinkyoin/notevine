@@ -3,8 +3,10 @@
 // 저장 안 된 글은 보관본으로 남겨, 노트를 다시 열 때 되살릴지 묻는다(lib/emergency, lib/drafts).
 // 앱 데이터가 보관을 거부하면(저장 공간 부족 등) 글은 메모리에 남고, 이 화면이 그 사실을 알리며 복사·다시 보관을
 // 제공한다. 그 글이 남아 있는 동안 [다시 시도]와 앱 종료는 먼저 묻고, 다른 화면을 열어도 이 안내는 남는다.
+// 이 화면이 사라져도(노트 폴더 바꾸기 등) 글은 앱 수준 알림(UnkeptNotice)에서 다시 꺼낼 수 있다.
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { forgetUnkept, keepAgain, keepDetached, snapshotOpenEditors, type Unkept, type Unsaved } from "../lib/emergency";
+import { forgetUnkept, isUnkept, keepDetached, onUnkeptChange, snapshotOpenEditors, type Unkept, type Unsaved } from "../lib/emergency";
+import { copyUnkept, keepUnkeptAgain } from "./UnkeptNotice";
 import { useApp } from "../store";
 import { tx } from "../i18n";
 
@@ -38,6 +40,18 @@ export class AreaBoundary extends Component<Props, State> {
     this.setState((s) => ({ snapshot: [], kept: s.kept + kept, unkept: [...s.unkept, ...unkept] }));
   }
 
+  /** Texts kept again, copied away or given up from the app's notice leave this screen too. */
+  private unsubscribe = () => {};
+  componentDidMount() {
+    this.unsubscribe = onUnkeptChange(() => {
+      if (this.state.unkept.some((u) => !isUnkept(u))) this.setState((s) => ({ unkept: s.unkept.filter(isUnkept) }));
+    });
+  }
+  componentWillUnmount() {
+    // The texts stay in memory: the app's notice (UnkeptNotice) shows them from now on.
+    this.unsubscribe();
+  }
+
   componentDidUpdate(prev: Props) {
     if (this.state.error && !this.state.unkept.length && prev.resetKey !== this.props.resetKey) this.reset();
   }
@@ -62,22 +76,11 @@ export class AreaBoundary extends Component<Props, State> {
     this.reset();
   };
 
-  copy = () => {
-    const text = this.state.unkept.map((u) => (this.state.unkept.length > 1 ? `# ${u.path}\n\n${u.text}` : u.text)).join("\n\n");
-    const toast = useApp.getState().toast;
-    void Promise.resolve()
-      .then(() => navigator.clipboard.writeText(text))
-      .then(
-        () => toast(tx("내용을 클립보드에 복사했습니다"), "info"),
-        (e) => toast(tx("복사하지 못했습니다: {0}", String(e)), "error"),
-      );
-  };
+  copy = () => copyUnkept(this.state.unkept);
 
   keepAgain = () => {
-    const left = this.state.unkept.filter((u) => !keepAgain(u));
-    const kept = this.state.unkept.length - left.length;
-    if (left.length) useApp.getState().toast(tx("이번에도 보관하지 못했습니다. [내용 복사]로 옮겨 두세요."), "error");
-    this.setState((s) => ({ unkept: left, kept: s.kept + kept }));
+    const kept = keepUnkeptAgain(this.state.unkept);
+    this.setState((s) => ({ unkept: s.unkept.filter(isUnkept), kept: s.kept + kept }));
   };
 
   render() {

@@ -4252,3 +4252,19 @@ body.nv-locked > *:not(.lock-screen) {
 .area-error {
   padding: 16px;
 }
+/* P6: edited text kept only in memory (components/UnkeptNotice). Plain for now; the design comes later. */
+.unkept-notice {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 100;
+  max-width: 480px;
+  padding: 12px 16px;
+  background: var(--bg);
+  border: 1px solid var(--danger);
+}
+.unkept-notice ul {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}

@@ -9,6 +9,7 @@ import { MainLayout } from "./components/MainLayout";
 import { Toasts } from "./components/Toasts";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { AreaBoundary } from "./components/ErrorBoundary";
+import { UnkeptNotice } from "./components/UnkeptNotice";
 import { createQuit, flushBeforeQuit } from "./lib/quit";
 import { canvasSavesSettled } from "./lib/canvasSaves";
 import LockGate from "./lock/LockGate";
@@ -99,6 +100,10 @@ export default function App() {
           </AreaBoundary>
         </div>
       )}
+      {/* Edited text kept only in memory, whichever screen it came from (P6): outside the folder's screen, so a folder switch keeps it. */}
+      <AreaBoundary>
+        <UnkeptNotice />
+      </AreaBoundary>
       <AreaBoundary>
         <ConfirmDialog />
       </AreaBoundary>
