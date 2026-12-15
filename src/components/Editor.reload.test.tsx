@@ -24,12 +24,18 @@ Range.prototype.getBoundingClientRect ??= () => new DOMRect();
 const vault: VaultInfo = { root: "C:/A", name: "A", drive: null, store_dir: "", store_on_this_pc: false, store_warning: null };
 const PATH = "폴더/노트.md";
 
-/** The file on disk; a held read answers with what the disk holds when it is let go. */
+/**
+ * The file on disk. Like the backend (vault.rs), a read takes what the disk holds when it runs and
+ * from then on counts it as the note's own ("known"); a held read only answers later.
+ */
 let disk: string;
+let known: string | null;
 let heldReads: (() => void)[];
 let holdReads: boolean;
 let writes: { path: string; text: string }[];
 let created: { dir: string; name: string | undefined; text: string | undefined }[];
+/** Conflict copies the backend made for a write that met another program's change. */
+let backendCopies: string[];
 let heldWrites: (() => void)[];
 let holdWrites: boolean;
 let createFails: boolean;
@@ -38,6 +44,8 @@ let calls: string[];
 
 function fakeBackend() {
   disk = "첫 줄\n";
+  known = null;
+  backendCopies = [];
   heldReads = [];
   holdReads = false;
   writes = [];
@@ -48,15 +56,25 @@ function fakeBackend() {
   calls = [];
   vi.spyOn(api, "readNote").mockImplementation(() => {
     calls.push("read");
-    if (!holdReads) return Promise.resolve(disk);
-    return new Promise((resolve) => heldReads.push(() => resolve(disk)));
+    const read = disk;
+    known = read;
+    if (!holdReads) return Promise.resolve(read);
+    return new Promise((resolve) => heldReads.push(() => resolve(read)));
   });
   vi.spyOn(api, "writeNote").mockImplementation(async (path, text) => {
     calls.push("write");
     if (holdWrites) await new Promise<void>((resolve) => heldWrites.push(resolve));
     calls.push("written");
+    if (path === PATH && known !== null && known !== disk) {
+      // Another program wrote since the note was read: disk stays, the text goes beside it.
+      backendCopies.push(text);
+      return { warning: null, conflict: "폴더/노트 (충돌).md", moved: null };
+    }
     writes.push({ path, text });
-    if (path === PATH) disk = text;
+    if (path === PATH) {
+      disk = text;
+      known = text;
+    }
     return { warning: null, conflict: null, moved: null };
   });
   vi.spyOn(api, "createNote").mockImplementation(async (dir, name, text) => {
@@ -174,6 +192,44 @@ describe("reloading a note another program changed", () => {
     expect(calls).toEqual(["write"]);
     await act(async () => heldWrites.shift()!());
     await wait(0);
-    expect(calls).toEqual(["write", "written", "read"]);
+    // (The write met the change: the backend kept the other text and its conflict path reads again too.)
+    expect(calls.slice(0, 3)).toEqual(["write", "written", "read"]);
+  });
+
+  it("holds a save made while the note is read again until the read is settled (Ctrl+S during the read)", async () => {
+    holdReads = true;
+    await external("첫 줄\n다른 프로그램\n");
+    await wait(0);
+    expect(heldReads).toHaveLength(1);
+    // The backend took the other program's text as the note's own when the read ran.
+    // Typed and saved while the answer is on its way: a write now would overwrite that text.
+    await type("내 입력");
+    const flushed = useApp.getState().flushEditor(true);
+    await wait(200); // the autosave too
+    expect(writes.filter((w) => w.path === PATH)).toEqual([]);
+
+    await act(async () => heldReads.shift()!());
+    await act(() => flushed);
+    await wait(200);
+
+    expect(disk).toBe("첫 줄\n다른 프로그램\n");
+    expect([...created.map((c) => c.text), ...backendCopies]).toContain("첫 줄\n내 입력");
+    expect(text()).toBe("첫 줄\n다른 프로그램\n");
+  });
+
+  it("does not write the typed text over the other program's when the note closes during the read", async () => {
+    holdReads = true;
+    await external("첫 줄\n다른 프로그램\n");
+    await wait(0);
+    await type("내 입력");
+    // The note closes (another note opened): its last save waits for the read.
+    await act(async () => root.render(<></>));
+    await wait(50);
+    expect(writes.filter((w) => w.path === PATH)).toEqual([]);
+
+    await act(async () => heldReads.shift()!());
+    await wait(50);
+    expect(disk).toBe("첫 줄\n다른 프로그램\n");
+    expect([...created.map((c) => c.text), ...backendCopies]).toContain("첫 줄\n내 입력");
   });
 });

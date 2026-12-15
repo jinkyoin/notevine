@@ -116,4 +116,50 @@ describe("the editor's save queue", () => {
     expect(saver.pending()).toBe(false);
     expect(states).toEqual(["saving", "saved"]);
   });
+
+  it("holds saves until released, then writes the text as it is then", async () => {
+    const { saver, type, writes, tick } = setup();
+    const release = saver.hold();
+    type("A");
+    const a = saver.save();
+    type("AB");
+    const b = saver.save(true);
+    await tick();
+    expect(writes).toEqual([]);
+    expect(saver.pending()).toBe(true);
+    release();
+    await tick();
+    expect(writes.map((w) => w.text)).toEqual(["AB"]);
+    writes[0].ok();
+    expect(await a).toBe(true);
+    expect(await b).toBe(true);
+    expect(saver.pending()).toBe(false);
+  });
+
+  it("drops held edits released as clean (they went elsewhere), also the editor's last save", async () => {
+    const { saver, type, writes, tick } = setup();
+    const release = saver.hold();
+    type("다른 곳에 저장된 글");
+    const last = saver.dispose();
+    release(true);
+    expect(await last).toBe(true);
+    await tick();
+    expect(writes).toEqual([]);
+    expect(saver.pending()).toBe(false);
+  });
+
+  it("waits for every hold", async () => {
+    const { saver, type, writes, tick } = setup();
+    const r1 = saver.hold();
+    const r2 = saver.hold();
+    type("편집");
+    void saver.save();
+    r1();
+    r1(); // a second call does nothing
+    await tick();
+    expect(writes).toEqual([]);
+    r2();
+    await tick();
+    expect(writes.map((w) => w.text)).toEqual(["편집"]);
+  });
 });

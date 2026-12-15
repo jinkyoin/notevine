@@ -34,6 +34,14 @@ export interface Saver {
   restored(): void;
   /** The editor goes away: a last write; if that fails, the text is kept aside. */
   dispose(): Promise<boolean>;
+  /**
+   * Holds every save from now on (they wait, nothing is written) until the returned function is
+   * called. While the note is read again after another program changed it, the backend already
+   * counts the disk text as the note's own: a write then would overwrite it without a conflict (P4).
+   * Saves asked meanwhile run on release, with the editor's text as it is then. `clean`: the edits
+   * held went elsewhere (a conflict copy, a draft) and must not be written over the note.
+   */
+  hold(): (clean?: boolean) => void;
 }
 
 export function createSaver(deps: SaverDeps): Saver {
@@ -47,10 +55,19 @@ export function createSaver(deps: SaverDeps): Saver {
   /** A restored text's edit: its kept copy goes once a write of it (or later) lands. */
   let restoreGen: number | null = null;
   let saving: Promise<boolean> = Promise.resolve(true);
+  /** Open holds (see hold). */
+  let holds = 0;
+  /** A save was asked while held: with force if any was. Null: none. */
+  let heldForce: boolean | null = null;
+  let heldWaiting: ((ok: boolean) => void)[] = [];
 
   const save = (force = false): Promise<boolean> => {
     const text = deps.text();
     if (text === null || (!dirty && !force)) return saving;
+    if (holds > 0) {
+      heldForce = heldForce === true || force;
+      return new Promise<boolean>((resolve) => heldWaiting.push(resolve));
+    }
     const mine = gen;
     dirty = false;
     writing++;
@@ -111,6 +128,25 @@ export function createSaver(deps: SaverDeps): Saver {
       const last = save();
       disposed = true;
       return last;
+    },
+    hold() {
+      holds++;
+      let released = false;
+      return (clean = false) => {
+        if (released) return;
+        released = true;
+        if (clean) {
+          dirty = false;
+          if (heldForce !== null) heldForce = false;
+        }
+        if (--holds > 0 || heldForce === null) return;
+        const force = heldForce;
+        const waiting = heldWaiting;
+        heldForce = null;
+        heldWaiting = [];
+        const done = save(force);
+        for (const resolve of waiting) void done.then(resolve);
+      };
     },
   };
 }

@@ -291,27 +291,41 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     /** Replaces the editor text with the file on disk. */
     const reload = async () => {
       const edits = userEdits;
-      const text = await api.readNote(path);
-      if (!view || disposed) return;
-      const mine = view.state.doc.toString();
-      if (text === mine) return;
-      if (userEdits === edits && !saver.dirty) return showDisk(text);
-      // Typed while the note was read. The backend now takes the disk text as the note's own, so
-      // a save of this text would overwrite the other program's change without a conflict: handle
-      // it as one instead. The disk text stays, mine goes to a copy beside the note (NFR-REL-02).
-      showDisk(text);
+      // From the read on, the backend counts the disk text as the note's own: a save before this
+      // reload is settled would overwrite the other program's change without a conflict. Saves
+      // asked meanwhile (autosave, Ctrl+S, switching notes, closing) wait, and run once it is.
+      const release = saver.hold();
+      let clean = false;
       try {
-        const copy = await saveConflictCopy(path, mine, (dir, name, t) => api.createNote(dir, name, t));
-        const { refreshTree, openNote } = useApp.getState();
-        toast(tx("다른 프로그램이 이 노트를 동시에 고쳤습니다. 내 변경은 \"{0}\"로 저장했습니다", copy), "error", {
-          label: tx("열기"),
-          run: () => openNote(copy),
-        });
-        await refreshTree();
-      } catch (e) {
-        // Not lost: kept aside and offered when the note opens again; Ctrl+Z also brings it back.
-        keepAside(mine, nextGen());
-        toast(tx("다른 프로그램이 이 노트를 동시에 고쳤지만 내 변경을 따로 저장하지 못했습니다: {0}", errorMessage(e)), "error");
+        const text = await api.readNote(path);
+        if (!view) return;
+        // Also once the editor is closed: its last save is among those waiting.
+        const mine = view.state.doc.toString();
+        if (text === mine) return;
+        if (userEdits === edits && !saver.dirty) {
+          if (!disposed) showDisk(text);
+          return;
+        }
+        // Typed while the note was read: a conflict. The disk text stays, mine goes to a copy
+        // beside the note (NFR-REL-02). An open editor shows the disk text (Ctrl+Z brings mine
+        // back) and its waiting save writes that; a closed one's save is dropped.
+        if (!disposed) showDisk(text);
+        else clean = true;
+        try {
+          const copy = await saveConflictCopy(path, mine, (dir, name, t) => api.createNote(dir, name, t));
+          const { refreshTree, openNote } = useApp.getState();
+          toast(tx("다른 프로그램이 이 노트를 동시에 고쳤습니다. 내 변경은 \"{0}\"로 저장했습니다", copy), "error", {
+            label: tx("열기"),
+            run: () => openNote(copy),
+          });
+          await refreshTree();
+        } catch (e) {
+          // Not lost: kept aside and offered when the note opens again; Ctrl+Z also brings it back.
+          if (keepAside(mine, nextGen()) === "failed") clean = false; // nowhere else: the closed editor's save writes it after all
+          toast(tx("다른 프로그램이 이 노트를 동시에 고쳤지만 내 변경을 따로 저장하지 못했습니다: {0}", errorMessage(e)), "error");
+        }
+      } finally {
+        release(clean);
       }
     };
 
