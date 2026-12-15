@@ -46,6 +46,43 @@ export function shiftFormulaRows(formula: string, delta: number): string {
   });
 }
 
+/** What a reference to a deleted row or column becomes; evaluates to the #참조 error. */
+export const DELETED_REF = "#참조";
+
+/** 0 → "A", 25 → "Z", 26 → "AA". */
+export function columnLetters(index: number): string {
+  let s = "";
+  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+  return s;
+}
+
+/** Rewrites each cell reference of a formula with `map` (0-based row/col → new position, or null when it is gone). */
+function mapFormulaRefs(formula: string, map: (row: number, col: number) => { row: number; col: number } | null): string {
+  if (!formula.startsWith("=")) return formula;
+  return formula.replace(/([A-Za-z]+)(\d+)/g, (whole, letters: string, digits: string) => {
+    const ref = parseRef(whole);
+    if (!ref) return whole;
+    const next = map(ref.row, ref.col);
+    if (!next) return DELETED_REF;
+    const col = next.col === ref.col ? letters : columnLetters(next.col);
+    const sameCase = letters === letters.toLowerCase() ? col.toLowerCase() : col;
+    return next.row === ref.row && next.col === ref.col ? whole : `${sameCase}${next.row === ref.row ? digits : next.row + 1}`;
+  });
+}
+
+/**
+ * The row at 0-based index `at` (header = 0) was deleted: references below it move up one row, references
+ * above stay, and a reference to the deleted row becomes #참조 (as in a spreadsheet).
+ */
+export function deleteRowRefs(formula: string, at: number): string {
+  return mapFormulaRefs(formula, (row, col) => (row === at ? null : { row: row > at ? row - 1 : row, col }));
+}
+
+/** The column at 0-based index `at` was deleted: references right of it move left, a reference to it becomes #참조. */
+export function deleteColumnRefs(formula: string, at: number): string {
+  return mapFormulaRefs(formula, (row, col) => (col === at ? null : { row, col: col > at ? col - 1 : col }));
+}
+
 /** Thrown internally; carries the error shown in the cell. */
 class SheetFail extends Error {
   constructor(readonly error: SheetError) {
@@ -76,6 +113,9 @@ function tokenize(src: string): Token[] {
       if (!m) throw new SheetFail("#오류");
       out.push({ t: "ref", v: m[0] });
       i += m[0].length;
+    } else if (src.startsWith(DELETED_REF, i)) {
+      // A reference whose row or column was deleted.
+      throw new SheetFail("#참조");
     } else if ("+-*/×÷()".includes(ch)) {
       out.push({ t: "op", v: ch });
       i++;
