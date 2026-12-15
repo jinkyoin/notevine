@@ -772,8 +772,9 @@ impl Vault {
     }
 
     /// Puts a failed rename/move back: the file or folder first, then the links already
-    /// rewritten. `failed` is the plan entry whose write failed (the ones before it were
-    /// written); `None` when no link was written yet. Returns the error to show, naming what
+    /// rewritten. `failed` is the plan entry that failed (the ones before it were written; its
+    /// own text may have been too, if only its records failed); `None` when no link was
+    /// written yet. Returns the error to show, naming what
     /// is left if putting back fails too.
     fn undo_relocate(
         &self,
@@ -789,10 +790,14 @@ impl Vault {
             Some(i) => format!("'{}' 노트의 링크를 고치지 못했습니다({cause})", plan[i].path),
             None => format!("이름 바꾼 기록을 옮기지 못했습니다({cause})"),
         };
-        let back = self
-            .abs(to)
-            .and_then(|t| Ok((t, self.abs(from)?)))
-            .and_then(|(t, f)| drive::retry_locked(|| fs::rename(&t, &f)).map_err(Into::into));
+        let back = self.abs(to).and_then(|t| Ok((t, self.abs(from)?))).and_then(|(t, f)| {
+            // A rename replaces what is there: something another program made at the old
+            // name meanwhile must stay. (A case-only rename sees itself there.)
+            if name_key(from) != name_key(to) && f.exists() {
+                return Err(AppError::AlreadyExists(from.to_string()));
+            }
+            drive::retry_locked(|| fs::rename(&t, &f)).map_err(Into::into)
+        });
         if let Err(e) = back {
             // The move stays, so the links already rewritten are right; the rest are not.
             let rest: Vec<&str> = left.iter().map(|u| u.path.as_str()).collect();
@@ -807,8 +812,12 @@ impl Vault {
         // a stale index or history path until the next rescan.
         let _ = self.after_move(to, from);
         *self.moved_away() = moved_before;
+        let half_done = left.first().filter(|u| {
+            let on_disk = self.abs(&u.before_path).ok().and_then(|p| disk_hash(&p).ok().flatten());
+            failed.is_some() && on_disk == Some(content_hash(&u.text))
+        });
         let mut not_restored = Vec::new();
-        for u in done.iter().rev() {
+        for u in done.iter().chain(half_done).rev() {
             if self.restore_text(&u.before_path, &u.text, &u.before).is_err() {
                 not_restored.push(u.before_path.as_str());
             }
@@ -824,13 +833,15 @@ impl Vault {
     }
 
     /// Writes `before` back over `rel` if it still holds `written` (what the app wrote).
+    /// Only the file decides success: its history and index may be what failed to begin with.
     fn restore_text(&self, rel: &str, written: &str, before: &str) -> AppResult<()> {
         if !self.replace_note(rel, before, Some(&content_hash(written)))? {
             return Err(relocate_error(format!("'{rel}' 노트가 그사이 바뀌었습니다")));
         }
         self.known().insert(rel.to_string(), content_hash(before));
-        self.history.record(rel, before, Origin::App, true)?;
-        self.index.upsert_file(&self.root, rel)
+        let _ = self.history.record(rel, before, Origin::App, true);
+        let _ = self.index.upsert_file(&self.root, rel);
+        Ok(())
     }
 
     /// Writes a note on the app's behalf (not from the editor) and keeps history,
@@ -1450,6 +1461,70 @@ mod tests {
         let versions = v.history().list("b.md").unwrap();
         assert_eq!(versions.len(), 3, "created, outside edit, link fix");
         assert_eq!(versions[1].origin, Origin::External);
+    }
+
+    /// Makes recording a version of `path` fail, as a broken or full disk would.
+    fn break_history_of(dir: &Path, path: &str) {
+        let db = rusqlite::Connection::open(dir.join(APP_DIR).join("history.db")).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER broken BEFORE INSERT ON versions WHEN NEW.path = '{path}'
+             BEGIN SELECT RAISE(ABORT, 'broken'); END;"
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn an_undone_rename_also_restores_the_note_whose_record_failed() {
+        // The note's text was written and only its history record failed: undoing the rename
+        // has to put that note back too, or its link points at a name that is gone (P9).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 비").unwrap();
+        break_history_of(dir.path(), "b.md");
+        let msg = v.rename("a.md", "c", true).unwrap_err().to_string();
+        assert!(dir.path().join("a.md").is_file());
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "[[a]] 비");
+        assert!(msg.ends_with("이름 변경을 되돌렸습니다"), "{msg}");
+        assert_eq!(v.backlinks("a.md").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_folder_move_that_fails_halfway_puts_its_own_notes_back() {
+        let (dir, v) = vault();
+        v.create_folder("", "f").unwrap();
+        v.create_folder("", "g").unwrap();
+        v.create_note("", Some("y"), "").unwrap();
+        v.create_note("f", Some("a"), "[y](../y.md)").unwrap();
+        v.create_note("", Some("z"), "[a](f/a.md)").unwrap();
+        let z = dir.path().join("z.md");
+        let z2 = z.clone();
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || set_readonly(&z2, true)));
+        let r = v.move_to("f", "g", true);
+        set_readonly(&z, false);
+        assert!(r.is_err());
+        assert!(!dir.path().join("g/f").exists());
+        assert_eq!(fs::read_to_string(dir.path().join("f/a.md")).unwrap(), "[y](../y.md)");
+        assert_eq!(fs::read_to_string(&z).unwrap(), "[a](f/a.md)");
+        assert_eq!(v.backlinks("f/a.md").unwrap().len(), 1);
+        assert_eq!(v.backlinks("y.md").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn undoing_a_rename_never_replaces_a_file_made_at_the_old_name() {
+        // Another program makes a file at the old name while the links are rewritten: the
+        // rename can't be undone over it, and the error says which links are left (P9).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 비").unwrap();
+        let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || {
+            fs::write(a, "새로 만든 글").unwrap();
+            fs::write(b, "[[a]] 밖에서 고침").unwrap();
+        }));
+        let msg = v.rename("a.md", "c", true).unwrap_err().to_string();
+        assert_eq!(fs::read_to_string(dir.path().join("a.md")).unwrap(), "새로 만든 글");
+        assert_eq!(fs::read_to_string(dir.path().join("c.md")).unwrap(), "본문");
+        assert!(msg.contains("링크를 직접 고칠 노트: b.md"), "{msg}");
     }
 
     #[test]
