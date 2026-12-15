@@ -141,7 +141,7 @@ describe("the editor's save queue", () => {
     const release = saver.hold();
     type("다른 곳에 저장된 글");
     const last = saver.dispose();
-    release(true);
+    release("clean");
     expect(await last).toBe(true);
     await tick();
     expect(writes).toEqual([]);
@@ -161,5 +161,17 @@ describe("the editor's save queue", () => {
     r2();
     await tick();
     expect(writes.map((w) => w.text)).toEqual(["편집"]);
+  });
+
+  it("reports failure for held saves released as failed, and writes nothing", async () => {
+    const { saver, type, writes, tick, states } = setup();
+    const release = saver.hold();
+    type("어디에도 못 둔 글");
+    const last = saver.dispose();
+    release("failed");
+    expect(await last).toBe(false);
+    await tick();
+    expect(writes).toEqual([]);
+    expect(states).toContain("error");
   });
 });

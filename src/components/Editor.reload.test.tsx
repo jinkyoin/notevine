@@ -14,6 +14,7 @@ vi.mock("../lib/safeHtml", () => ({ safeHtml: (s: string) => s }));
 import { api, type VaultInfo } from "../api";
 import { DEFAULT_CONFIG, useApp } from "../store";
 import { Editor } from "./Editor";
+import * as emergency from "../lib/emergency";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // jsdom has no layout: CodeMirror's measuring asks ranges for rectangles.
@@ -231,5 +232,29 @@ describe("reloading a note another program changed", () => {
     await wait(50);
     expect(disk).toBe("첫 줄\n다른 프로그램\n");
     expect([...created.map((c) => c.text), ...backendCopies]).toContain("첫 줄\n내 입력");
+  });
+
+  it("never writes the typed text over the other program's, even when neither a copy nor app data takes it", async () => {
+    holdReads = true;
+    createFails = true;
+    await external("첫 줄\n다른 프로그램\n");
+    await wait(0);
+    await type("내 입력");
+    // The note closes while the read is on its way; its last save waits.
+    await act(async () => root.render(<></>));
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    await act(async () => heldReads.shift()!());
+    await wait(50);
+    full.mockRestore();
+
+    // The other program's text stays on disk...
+    expect(disk).toBe("첫 줄\n다른 프로그램\n");
+    expect(writes.filter((w) => w.path === PATH)).toEqual([]);
+    // ...and the typed text is held in memory, to be taken out again (and asked about on quit).
+    const held = emergency.unkeptList();
+    expect(held.map((u) => u.text)).toEqual(["첫 줄\n내 입력"]);
+    held.forEach(emergency.forgetUnkept);
   });
 });

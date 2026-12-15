@@ -38,10 +38,12 @@ export interface Saver {
    * Holds every save from now on (they wait, nothing is written) until the returned function is
    * called. While the note is read again after another program changed it, the backend already
    * counts the disk text as the note's own: a write then would overwrite it without a conflict (P4).
-   * Saves asked meanwhile run on release, with the editor's text as it is then. `clean`: the edits
-   * held went elsewhere (a conflict copy, a draft) and must not be written over the note.
+   * Saves asked meanwhile run on release ("write"), with the editor's text as it is then. "clean":
+   * the edits held went elsewhere (a conflict copy, a draft) and must not be written over the note.
+   * "failed": they must not be written over the note either, and found no other place on disk or
+   * in app data: the saves waiting report failure (false).
    */
-  hold(): (clean?: boolean) => void;
+  hold(): (how?: "write" | "clean" | "failed") => void;
 }
 
 export function createSaver(deps: SaverDeps): Saver {
@@ -60,6 +62,8 @@ export function createSaver(deps: SaverDeps): Saver {
   /** A save was asked while held: with force if any was. Null: none. */
   let heldForce: boolean | null = null;
   let heldWaiting: ((ok: boolean) => void)[] = [];
+  /** A hold was released as "failed": the saves waiting report failure. */
+  let heldFailed = false;
 
   const save = (force = false): Promise<boolean> => {
     const text = deps.text();
@@ -132,18 +136,27 @@ export function createSaver(deps: SaverDeps): Saver {
     hold() {
       holds++;
       let released = false;
-      return (clean = false) => {
+      return (how = "write") => {
         if (released) return;
         released = true;
-        if (clean) {
+        if (how !== "write") {
           dirty = false;
           if (heldForce !== null) heldForce = false;
         }
-        if (--holds > 0 || heldForce === null) return;
+        if (how === "failed") heldFailed = true;
+        if (--holds > 0) return;
+        const failed = heldFailed;
+        heldFailed = false;
+        if (heldForce === null) return;
         const force = heldForce;
         const waiting = heldWaiting;
         heldForce = null;
         heldWaiting = [];
+        if (failed) {
+          deps.state("error");
+          for (const resolve of waiting) resolve(false);
+          return;
+        }
         const done = save(force);
         for (const resolve of waiting) void done.then(resolve);
       };

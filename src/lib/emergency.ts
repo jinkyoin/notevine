@@ -45,6 +45,35 @@ export interface Unkept {
 }
 
 const unkept = new Set<Unkept>();
+const listeners = new Set<() => void>();
+/** The list changed: the recovery notice (UnkeptNotice) and error screens draw again. */
+function changed() {
+  for (const fn of [...listeners]) fn();
+}
+
+/** Called whenever texts are added to or leave the list; returns the unsubscribe. */
+export function onUnkeptChange(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => void listeners.delete(fn);
+}
+
+/** Every text only in memory, oldest first. */
+export function unkeptList(): Unkept[] {
+  return [...unkept];
+}
+
+/** True while `u` is still only in memory. */
+export function isUnkept(u: Unkept): boolean {
+  return unkept.has(u);
+}
+
+/** Holds a text neither the note, a copy nor app data could take (P4 reload conflict, P6). */
+export function holdUnkept(u: Unkept): Unkept {
+  const item = { root: u.root, path: u.path, text: u.text };
+  unkept.add(item);
+  changed();
+  return item;
+}
 
 /**
  * Keeps the texts of editors no longer on the page. Ones app data refuses stay in memory
@@ -68,6 +97,7 @@ export function keepDetached(snapshot: Unsaved[]): { kept: number; unkept: Unkep
       left.push(item);
     }
   }
+  if (left.length) changed();
   return { kept, unkept: left };
 }
 
@@ -80,13 +110,13 @@ export function keepAgain(u: Unkept): boolean {
   } catch {
     ok = false;
   }
-  if (ok) unkept.delete(u);
+  if (ok && unkept.delete(u)) changed();
   return ok;
 }
 
 /** The user gave it up (answered the question). */
 export function forgetUnkept(u: Unkept): void {
-  unkept.delete(u);
+  if (unkept.delete(u)) changed();
 }
 
 /** Some text lives only in memory: quitting would lose it. */
