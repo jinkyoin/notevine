@@ -11,7 +11,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { AreaBoundary } from "./components/ErrorBoundary";
 import { UnkeptNotice } from "./components/UnkeptNotice";
 import { createQuit } from "./lib/quit";
-import { exitDeps } from "./exit";
+import { exitDeps, exits } from "./exit";
 import LockGate from "./lock/LockGate";
 import { useLock, whenUnlocked } from "./lock/lockStore";
 import { tx } from "./i18n";
@@ -52,7 +52,7 @@ export default function App() {
       destroy: () => win.destroy(),
     });
     // The window would not close: the app goes on, and says so.
-    const quit = () => ending().catch((e) => useApp.getState().toast(errorMessage(e), "error"));
+    const quit = () => exits.run("quit", ending).catch((e) => useApp.getState().toast(errorMessage(e), "error"));
     const unlisten = win.onCloseRequested(async (e) => {
       e.preventDefault();
       const tray = await api.appSettings().then((s) => s.tray).catch(() => false);

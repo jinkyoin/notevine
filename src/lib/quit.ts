@@ -32,15 +32,75 @@ function within(p: Promise<boolean | void>, ms: number): Promise<boolean> {
   });
 }
 
-/** Ends the app. No typing from here on, unless ending fails. */
-async function exitNow(d: ExitDeps, exit: () => Promise<void>): Promise<void> {
+/** Ends the app. No typing from here on; if ending fails, createExits takes the lock off. */
+function exitNow(d: ExitDeps, exit: () => Promise<void>): Promise<void> {
   d.lockInput(true);
-  try {
-    await exit();
-  } catch (e) {
-    d.lockInput(false);
-    throw e;
-  }
+  return exit();
+}
+
+/**
+ * How a way of ending the app came out. quit: the app is ending. held: the user was told or asked,
+ * and it stays open. failed: it could not end.
+ */
+export type ExitResult = "quit" | "held" | "failed";
+export type ExitKind = "quit" | "update";
+
+export interface Exits {
+  /**
+   * Runs `job` when no other way of ending the app is on, else after that one. More requests of a
+   * kind already waiting are the same request: they come back as "held" at once.
+   */
+  run(kind: ExitKind, job: () => Promise<ExitResult>): Promise<ExitResult>;
+  /** The user asked to quit while another way of ending is on. */
+  quitWaiting(): boolean;
+}
+
+/**
+ * The app ends one way at a time: quitting (tray, window) or an update (its installer, then the
+ * restart). Only the one that is on has typing locked, and the lock goes off when it comes back
+ * without ending the app. Then the one waiting starts from its own check for unsaved text, a quit
+ * before an update. Nothing starts after "held": the user just chose to stay, and what was asked
+ * before that answer is settled by it.
+ */
+export function createExits(lockInput: (on: boolean) => void): Exits {
+  let on = false;
+  const waiting = new Map<ExitKind, { start(): void; drop(): void }>();
+
+  const take = async (job: () => Promise<ExitResult>): Promise<ExitResult> => {
+    on = true;
+    let result: ExitResult = "failed";
+    try {
+      result = await job();
+      return result;
+    } finally {
+      // While the app is ending nothing else starts, and typing stays locked.
+      if (result !== "quit") {
+        lockInput(false);
+        on = false;
+        if (result === "held") {
+          const dropped = [...waiting.values()];
+          waiting.clear();
+          for (const w of dropped) w.drop();
+        } else {
+          const kind = waiting.has("quit") ? "quit" : "update";
+          const next = waiting.get(kind);
+          waiting.delete(kind);
+          next?.start();
+        }
+      }
+    }
+  };
+
+  return {
+    run(kind, job) {
+      if (!on) return take(job);
+      if (waiting.has(kind)) return Promise.resolve("held");
+      return new Promise((resolve, reject) => {
+        waiting.set(kind, { start: () => void take(job).then(resolve, reject), drop: () => resolve("held") });
+      });
+    },
+    quitWaiting: () => waiting.has("quit"),
+  };
 }
 
 /**
@@ -74,24 +134,17 @@ export interface QuitDeps extends ExitDeps {
   destroy(): Promise<void>;
 }
 
-/** One quit at a time: a second request while one is deciding does nothing. */
-export function createQuit(deps: QuitDeps): () => Promise<"quit" | "held" | "busy"> {
-  let busy = false;
+/** The quit from the tray or the window; run it through createExits. */
+export function createQuit(deps: QuitDeps): () => Promise<"quit" | "held"> {
   return async () => {
-    if (busy) return "busy";
-    busy = true;
-    try {
-      if (await exitWhenSaved(deps, () => deps.destroy())) return "quit";
-      if (deps.locked()) {
-        await deps.holdLocked();
-        return "held";
-      }
-      if (!(await deps.confirmDiscard())) return "held";
-      await exitNow(deps, () => deps.destroy());
-      return "quit";
-    } finally {
-      busy = false;
+    if (await exitWhenSaved(deps, () => deps.destroy())) return "quit";
+    if (deps.locked()) {
+      await deps.holdLocked();
+      return "held";
     }
+    if (!(await deps.confirmDiscard())) return "held";
+    await exitNow(deps, () => deps.destroy());
+    return "quit";
   };
 }
 

@@ -63,6 +63,7 @@ import App from "./App";
 import { DEFAULT_CONFIG, useApp } from "./store";
 import { useLock } from "./lock/lockStore";
 import { checkForUpdate } from "./updates";
+import { resetExitsForTest } from "./exit";
 import { forgetUnkept, unkeptList } from "./lib/emergency";
 import { dropKeptBoard, keptBoardsOf } from "./lib/keptBoards";
 
@@ -149,6 +150,7 @@ describe("ending the app while a note is being saved", () => {
     waiting = [];
     slow = false;
     atExit = null;
+    resetExitsForTest();
     tauri.destroy.mockReset().mockImplementation(exit);
     tauri.hide.mockClear();
     tauri.relaunch.mockReset().mockImplementation(exit);
@@ -484,6 +486,180 @@ describe("ending the app while a note is being saved", () => {
       await end(false);
       expect(atExit).not.toBeNull();
       expect(keptBoardsOf("C:/A").map((k) => cards(k.text).length)).toEqual([1]);
+    });
+  });
+
+  // The app ends one way at a time: two that overlap must not undo each other's lock on typing.
+  describe("when two ways of ending overlap", () => {
+    const [, closing, updating] = routes.map((r) => r.go);
+    const toasts = () => useApp.getState().toasts.map((t) => t.message).join("\n");
+    /** Calls wait here until the test ends them: null for done, else the error. */
+    const held = () => {
+      const calls: ((error: Error | null) => void)[] = [];
+      return { calls, start: () => new Promise<void>((resolve, reject) => calls.push((e) => (e ? reject(e) : resolve()))) };
+    };
+    const finish = async (calls: ((error: Error | null) => void)[], error: Error | null = null) => {
+      await act(async () => calls.shift()!(error));
+      await settle();
+    };
+    const no = new Error("no");
+    let destroys: ReturnType<typeof held>;
+    let installs: ReturnType<typeof held>;
+    beforeEach(() => {
+      destroys = held();
+      installs = held();
+      tauri.destroy.mockImplementation(() => destroys.start().then(exit));
+      install.mockImplementation(installs.start);
+    });
+    /** The update is downloaded and its installer runs. */
+    const installing = async () => {
+      await routes[2].start();
+      await updating();
+      await settle();
+      expect(install).toHaveBeenCalledOnce();
+    };
+
+    // The review's order (P1).
+    it("loses nothing typed when the install fails after [종료]", async () => {
+      await installing();
+      await tray();
+      await settle();
+      await finish(installs.calls, no);
+      await type("늦은 글"); // only taken if it can still be saved
+      await finish(destroys.calls);
+      expect(atExit?.["a.md"]).toBe(text());
+      expect(tauri.destroy).toHaveBeenCalledOnce();
+    });
+
+    it("quits once the install fails, saving again first, however often it was asked", async () => {
+      await installing();
+      await tray();
+      await closing();
+      await tray();
+      await settle();
+      expect(tauri.destroy).not.toHaveBeenCalled();
+      vi.mocked(api.writeNote).mockClear();
+      await finish(installs.calls, no);
+      expect(api.writeNote).toHaveBeenCalled();
+      expect(tauri.destroy).toHaveBeenCalledOnce();
+      await finish(destroys.calls);
+      expect(tauri.destroy).toHaveBeenCalledOnce();
+    });
+
+    it("asks once when the install fails and the note can't be saved; staying, the note can be edited on", async () => {
+      await installing();
+      await tray();
+      await tray();
+      vi.mocked(api.writeNote).mockRejectedValue(LOCKED);
+      await finish(installs.calls, no);
+      expect(question()).not.toBeNull();
+      await answer(false);
+      expect(question()).toBeNull();
+      expect(tauri.destroy).not.toHaveBeenCalled();
+      await type("B");
+      expect(text()).toBe("가\nB");
+    });
+
+    it("quits instead of restarting when asked before the restart", async () => {
+      await installing();
+      await tray();
+      await finish(installs.calls);
+      expect(tauri.relaunch).not.toHaveBeenCalled();
+      expect(toasts()).toContain("다음에 앱을 켤 때");
+      expect(tauri.destroy).toHaveBeenCalledOnce();
+    });
+
+    it("quits when asked while the update's last save waits and fails", async () => {
+      await routes[2].start();
+      await type("A");
+      slow = true;
+      await updating();
+      await settle();
+      await tray();
+      await end(false);
+      expect(toasts()).toContain("업데이트를 설치하지 않았습니다");
+      slow = false;
+      while (waiting.length) await end();
+      expect(install).not.toHaveBeenCalled();
+      await finish(destroys.calls);
+      expect(atExit?.["a.md"]).toBe("가\nA");
+    });
+
+    it("does not install while [종료] is ending the app, only after that failed", async () => {
+      await routes[2].start();
+      await type("A");
+      await tray();
+      await settle();
+      expect(tauri.destroy).toHaveBeenCalledOnce();
+      await updating();
+      await settle();
+      expect(install).not.toHaveBeenCalled();
+      await type("늦은 글");
+      expect(text()).toBe("가\nA");
+      await finish(destroys.calls, no);
+      expect(install).toHaveBeenCalledOnce();
+      // The installer fails too: nothing is left to end the app, and typing goes on.
+      await finish(installs.calls, no);
+      await type("B");
+      expect(text()).toBe("가\nAB");
+    });
+
+    it("quits during the download, and never installs", async () => {
+      await routes[2].start();
+      await type("A");
+      await tray();
+      await settle();
+      await finish(destroys.calls);
+      expect(atExit?.["a.md"]).toBe("가\nA");
+      await updating();
+      await settle();
+      expect(install).not.toHaveBeenCalled();
+    });
+
+    it("does not install when the user, asked during the download, stays", async () => {
+      await routes[2].start();
+      await type("A");
+      vi.mocked(api.writeNote).mockRejectedValueOnce(LOCKED);
+      await tray();
+      await settle();
+      expect(question()).not.toBeNull();
+      await updating();
+      await settle();
+      await answer(false);
+      expect(install).not.toHaveBeenCalled();
+      expect(toasts()).toContain("업데이트를 설치하지 않았습니다");
+      await type("B");
+      expect(text()).toBe("가\nAB");
+    });
+
+    it("ends once when the window is closed and [종료] chosen together, and tries again if that failed", async () => {
+      await closing();
+      await settle();
+      await tray();
+      await closing();
+      await settle();
+      expect(tauri.destroy).toHaveBeenCalledOnce();
+      await finish(destroys.calls, no);
+      expect(tauri.destroy).toHaveBeenCalledTimes(2);
+      await finish(destroys.calls, no);
+      expect(tauri.destroy).toHaveBeenCalledTimes(2);
+      await type("B");
+      expect(text()).toBe("가\nB");
+    });
+
+    it("does not ask again at once when the user stays, though asked to quit meanwhile", async () => {
+      vi.mocked(api.writeNote).mockRejectedValue(LOCKED);
+      await closing();
+      await settle();
+      expect(question()).not.toBeNull();
+      await tray();
+      await closing();
+      await settle();
+      await answer(false);
+      expect(question()).toBeNull();
+      await tray(); // a new one asks
+      await settle();
+      expect(question()).not.toBeNull();
     });
   });
 });

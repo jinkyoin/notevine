@@ -2,7 +2,7 @@
 import { editorsUnsaved, useApp } from "./store";
 import { boardsUnsaved, canvasSavesSettled } from "./lib/canvasSaves";
 import { closingSaves, closingSavesSettled } from "./lib/noteSaver";
-import { flushBeforeQuit, type ExitDeps } from "./lib/quit";
+import { createExits, flushBeforeQuit, type ExitDeps } from "./lib/quit";
 
 export const exitDeps: ExitDeps = {
   flush: () =>
@@ -17,3 +17,11 @@ export const exitDeps: ExitDeps = {
     document.body.inert = on; // also sheet cells and cards, which hold text of their own while written
   },
 };
+
+/** The one way of ending the app that is on. Every quit, install and restart goes through it. */
+export let exits = createExits(exitDeps.lockInput);
+
+/** Only for tests: an app that ended leaves its way of ending on. */
+export function resetExitsForTest() {
+  exits = createExits(exitDeps.lockInput);
+}
