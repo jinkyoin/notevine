@@ -43,6 +43,7 @@ import {
 import { nextAfterClose, samePath } from "./lib/rail";
 import { dropSnapshot, keepSnapshot, takeSnapshot, type VaultSnapshot } from "./lib/vaultMemory";
 import { moveDrafts } from "./lib/drafts";
+import { closingSavesSettled } from "./lib/noteSaver";
 import { canvasSavesSettled, queueCanvasSave } from "./lib/canvasSaves";
 import { saveKeptBoards } from "./lib/keptBoards";
 import { useAi } from "./aiStore";
@@ -1592,6 +1593,10 @@ export const useApp = create<AppStore>((set, get) => {
           (r) => r !== false,
           () => false,
         );
+        // A closed editor's last save may still wait behind the one before it. Sent after the folder
+        // switched, it would be written over the new folder's note of that name. One that fails is
+        // kept aside by itself.
+        await closingSavesSettled();
         return saved || askDiscard([unsavedMain, unsavedSide]);
       });
     },
