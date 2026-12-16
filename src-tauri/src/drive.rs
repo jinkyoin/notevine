@@ -1,6 +1,7 @@
 //! Note folders inside a cloud drive folder (OneDrive, Google Drive for desktop).
 //! The drive's own app does the syncing; this module keeps the app out of its way.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
@@ -165,18 +166,124 @@ pub fn fetch(abs: &Path, rel: &str) -> AppResult<()> {
     }
 }
 
+/// Waits between tries for a held file: 3 seconds in all.
 const RETRY_MS: [u64; 5] = [100, 200, 400, 800, 1500];
+
+/// How [`retry_locked`] waits on this thread.
+#[derive(Clone, Copy)]
+enum Waits {
+    /// Each call waits up to the whole of [`RETRY_MS`] by itself.
+    Each,
+    /// Calls share one [`RETRY_MS`]; this many of its waits are used up ([`wait_together`]).
+    Together(usize),
+    /// Calls don't wait: the caller does, with the vault let go ([`retry_released`]). `held`:
+    /// a file was held.
+    Caller { held: bool },
+}
+
+thread_local! {
+    static WAITS: Cell<Waits> = const { Cell::new(Waits::Each) };
+}
+
+/// Runs `f` with `waits`, then puts back what was there, also after a panic. Returns what
+/// `f` left too.
+fn with_waits<T>(waits: Waits, f: impl FnOnce() -> T) -> (T, Waits) {
+    struct Back(Waits);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            WAITS.set(self.0);
+        }
+    }
+    let _back = Back(WAITS.replace(waits));
+    let out = f();
+    (out, WAITS.get())
+}
 
 /// Runs a file operation, waiting and trying again while something holds the file.
 /// Sync apps and antivirus open a file right after it changes, usually for moments.
 pub fn retry_locked<T>(mut op: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
-    for wait in RETRY_MS {
+    let mut own = 0;
+    loop {
         match op() {
-            Err(e) if is_locked(&e) => std::thread::sleep(Duration::from_millis(wait)),
+            Err(e) if is_locked(&e) => {
+                let used = match WAITS.get() {
+                    Waits::Each => own,
+                    Waits::Together(used) => used,
+                    Waits::Caller { .. } => {
+                        WAITS.set(Waits::Caller { held: true });
+                        return Err(e);
+                    }
+                };
+                let Some(ms) = RETRY_MS.get(used) else { return Err(e) };
+                std::thread::sleep(Duration::from_millis(*ms));
+                own += 1;
+                if let Waits::Together(_) = WAITS.get() {
+                    WAITS.set(Waits::Together(used + 1));
+                }
+            }
             other => return other,
         }
     }
-    op()
+}
+
+/// Runs `f`, which waits for held files more than once, so that all its waits together are no
+/// longer than one [`retry_locked`]. Inside another of these, or of [`retry_released`], the
+/// outer one's waits count.
+pub fn wait_together<T>(f: impl FnOnce() -> T) -> T {
+    match WAITS.get() {
+        Waits::Each => with_waits(Waits::Together(0), f).0,
+        _ => f(),
+    }
+}
+
+/// Runs `f` with every wait done on the spot, also inside [`retry_released`]: for the part of
+/// a change that can't be started over because something has been changed already.
+pub fn wait_in_place<T>(f: impl FnOnce() -> T) -> T {
+    with_waits(Waits::Each, f).0
+}
+
+/// Runs `attempt`, and runs it again from the start, after a wait, while a file it needs is
+/// held. Nothing waits inside `attempt`, so a lock it takes is free during the waits. It must
+/// change nothing before it gives up on a held file, and has to look at everything afresh:
+/// others may have changed things meanwhile. The waits are as long as one [`retry_locked`].
+pub fn retry_released<T>(mut attempt: impl FnMut() -> AppResult<T>) -> AppResult<T> {
+    let mut waits = RETRY_MS.iter();
+    loop {
+        let (out, left) = with_waits(Waits::Caller { held: false }, &mut attempt);
+        if out.is_ok() || !matches!(left, Waits::Caller { held: true }) {
+            return out;
+        }
+        let Some(ms) = waits.next() else { return out };
+        std::thread::sleep(Duration::from_millis(*ms));
+    }
+}
+
+/// Inside [`retry_released`], gives up on a held file before the work of writing the new text
+/// to the disk is done for nothing. Elsewhere that work is done once and the wait comes after.
+pub fn give_up_if_held(p: &Path) -> std::io::Result<()> {
+    match WAITS.get() {
+        Waits::Caller { .. } => retry_locked(|| check_free(p)),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the file at `p` could be read and replaced right now: an error while another program
+/// holds it. No file is fine. Nothing is changed.
+#[cfg(windows)]
+pub fn check_free(p: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const SHARE_ALL: u32 = 7;
+    match fs::OpenOptions::new().access_mode(GENERIC_READ | DELETE).share_mode(SHARE_ALL).open(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(windows))]
+pub fn check_free(_p: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 fn is_locked(e: &std::io::Error) -> bool {
@@ -433,6 +540,88 @@ mod tests {
         });
         assert!(out.is_err());
         assert!(tries.get() > 1);
+    }
+
+    /// Waits done so far in `f`, as it saw the share it has left.
+    fn waits_used() -> Option<usize> {
+        match WAITS.get() {
+            Waits::Together(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn waits_together_are_one_wait_long_in_all() {
+        assert_eq!(RETRY_MS.iter().sum::<u64>(), 3000);
+        let locked = || Error::from(ErrorKind::PermissionDenied);
+        wait_together(|| {
+            let mut tries = 0;
+            let first = retry_locked(|| {
+                tries += 1;
+                if tries < 3 { Err(locked()) } else { Ok(()) }
+            });
+            assert!(first.is_ok());
+            assert_eq!(waits_used(), Some(2));
+            // Also from one inside: what is left is shared, not started anew.
+            assert!(wait_together(|| retry_locked(|| Err::<(), _>(locked()))).is_err());
+            assert_eq!(waits_used(), Some(RETRY_MS.len()));
+            let mut tries = 0;
+            let _ = retry_locked(|| {
+                tries += 1;
+                Err::<(), _>(locked())
+            });
+            assert_eq!(tries, 1, "no wait is left");
+        });
+        assert_eq!(waits_used(), None, "the next change has its own");
+    }
+
+    #[test]
+    fn a_released_wait_starts_over_only_before_anything_changed() {
+        let locked = || AppError::from(Error::from(ErrorKind::PermissionDenied));
+        let held = || retry_locked(|| Err::<(), _>(Error::from(ErrorKind::PermissionDenied)));
+        // Held twice, then free.
+        let mut tries = 0;
+        let out = retry_released(|| {
+            tries += 1;
+            if tries < 3 { held().map_err(AppError::from) } else { Ok(()) }
+        });
+        assert!(out.is_ok());
+        assert_eq!(tries, 3);
+        // An error that has nothing to do with a held file comes back at once.
+        let mut tries = 0;
+        let out: AppResult<()> = retry_released(|| {
+            tries += 1;
+            Err(locked())
+        });
+        assert!(out.is_err());
+        assert_eq!(tries, 1);
+        // So does one after the point of no return, where the wait was done on the spot.
+        let mut tries = 0;
+        let out: AppResult<()> = retry_released(|| {
+            tries += 1;
+            wait_in_place(held).map_err(AppError::from)
+        });
+        assert!(out.is_err());
+        assert_eq!(tries, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_is_free_unless_another_program_keeps_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.md");
+        assert!(check_free(&file).is_ok(), "no file");
+        fs::write(&file, "x").unwrap();
+        assert!(check_free(&file).is_ok());
+        for (share, free) in [(0, false), (1, false), (3, false), (7, true)] {
+            let held = fs::OpenOptions::new().read(true).share_mode(share).open(&file).unwrap();
+            let found = check_free(&file);
+            assert_eq!(found.is_ok(), free, "share {share}");
+            assert!(found.is_ok() || found.is_err_and(|e| is_locked(&e)));
+            drop(held);
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), "x");
     }
 
     #[test]
