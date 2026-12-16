@@ -321,4 +321,51 @@ describe("reloading a note another program changed", () => {
     expect(writes).toEqual([]);
     expect(disk).toBe("다른 프로그램\n");
   });
+
+  // While the note folder switches, the editor takes no changes (switchGuard). The reload is not an
+  // edit: kept out too, the save waiting for it would write the old text over the other program's.
+  for (const typed of [true, false])
+    it(`shows the other program's text when its reload ends during a folder switch (${typed ? "typed during the read" : "Ctrl+S during the read"})`, async () => {
+      holdReads = true;
+      await external("다른 프로그램\n");
+      await wait(0);
+      if (typed) await type("내 입력");
+      else void useApp.getState().flushEditor(true);
+      useApp.setState({ switchLocked: true }); // as switchVault does, before it saves
+      const left = useApp.getState().flushOrAsk();
+      await act(async () => heldReads.shift()!());
+      await act(() => left);
+      await wait(50);
+
+      expect(disk).toBe("다른 프로그램\n");
+      expect(text()).toBe("다른 프로그램\n");
+      expect(created.map((c) => c.text)).toEqual(typed ? ["첫 줄\n내 입력"] : []);
+    });
+
+  it("still takes no other change during a folder switch, before and after such a reload", async () => {
+    const tryAll = async () => {
+      const before = text();
+      await type("입력");
+      await act(() => view().dispatch({ changes: { from: 0, to: 1 }, userEvent: "delete.backward" }));
+      await act(() => view().dispatch({ changes: { from: 0, insert: "붙여넣기" }, userEvent: "input.paste" }));
+      await act(() => view().dispatch({ changes: { from: 0, insert: "표시 없는 변경" } }));
+      await act(() => void useApp.getState().editText((t) => `속성\n${t}`)); // the properties panel
+      expect(text()).toBe(before);
+    };
+    holdReads = true;
+    await external("다른 프로그램\n");
+    await wait(0);
+    useApp.setState({ switchLocked: true });
+    await tryAll();
+    await act(async () => heldReads.shift()!());
+    await wait(0);
+    expect(text()).toBe("다른 프로그램\n");
+    await tryAll();
+    await wait(200); // past the autosave
+    expect(writes).toEqual([]);
+
+    useApp.setState({ switchLocked: false }); // the switch was called off
+    await type("다시 입력");
+    expect(text()).toBe("다른 프로그램\n다시 입력");
+  });
 });

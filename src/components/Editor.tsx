@@ -285,7 +285,13 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       if (!view) return;
       applyingExternal = true;
       try {
-        view.dispatch({ changes: minimalChange(view.state.doc.toString(), text), annotations: isolateHistory.of("full") });
+        // `filter: false`: past switchGuard, also while the note folder switches. Kept out, the editor
+        // would hold the old text and the save waiting for this reload write it over the disk text.
+        view.dispatch({
+          changes: minimalChange(view.state.doc.toString(), text),
+          annotations: isolateHistory.of("full"),
+          filter: false,
+        });
       } finally {
         applyingExternal = false;
       }
