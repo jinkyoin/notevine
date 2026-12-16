@@ -141,3 +141,57 @@ describe("index-ready while a note folder opens", () => {
     expect(notes()).toBe(1);
   });
 });
+
+// The tree and the note list are two reads: either may fail, and an older read may answer last.
+describe("refreshTree answers out of order", () => {
+  const initial = useApp.getState();
+  const named = (path: string) => [{ path, title: path }] as NoteRef[];
+  const nodes = (path: string): TreeNode[] => [{ name: path, path, kind: "note", mtime: 0 }];
+  const shown = () => ({ notes: useApp.getState().notes.map((n) => n.path), tree: useApp.getState().tree.map((n) => n.path) });
+
+  /** An older read answers after a newer one. `null`: that read of the newer one fails. */
+  async function newerThenOlder(newer: { tree: TreeNode[] | null; notes: NoteRef[] | null }) {
+    let answerOld!: () => void;
+    const tree = vi.spyOn(api, "listTree").mockImplementationOnce(() => new Promise((r) => (answerOld = () => r(nodes("old.md")))));
+    const list = vi.spyOn(api, "listNotes").mockResolvedValueOnce(named("old.md"));
+    if (newer.tree) tree.mockResolvedValueOnce(newer.tree);
+    else tree.mockRejectedValueOnce({ code: "io", message: "읽지 못함" });
+    if (newer.notes) list.mockResolvedValueOnce(newer.notes);
+    else list.mockRejectedValueOnce({ code: "io", message: "읽지 못함" });
+    const old = useApp.getState().refreshTree();
+    await useApp.getState().refreshTree();
+    const between = shown();
+    answerOld();
+    await old;
+    return { between, after: shown() };
+  }
+
+  beforeEach(() => useApp.setState({ vault: info("C:/같은"), notes: named("before.md"), tree: nodes("before.md") }));
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useApp.setState(initial, true);
+  });
+
+  it("keeps the newer note list when the newer tree failed, and takes the older tree", async () => {
+    const { between, after } = await newerThenOlder({ tree: null, notes: named("new.md") });
+    expect(between).toEqual({ notes: ["new.md"], tree: ["before.md"] });
+    expect(after).toEqual({ notes: ["new.md"], tree: ["old.md"] });
+  });
+
+  it("keeps the newer tree when the newer note list failed, and takes the older list", async () => {
+    const { between, after } = await newerThenOlder({ tree: nodes("new.md"), notes: null });
+    expect(between).toEqual({ notes: ["before.md"], tree: ["new.md"] });
+    expect(after).toEqual({ notes: ["old.md"], tree: ["new.md"] });
+  });
+
+  it("takes the older answer when the newer read failed altogether", async () => {
+    const { between, after } = await newerThenOlder({ tree: null, notes: null });
+    expect(between).toEqual({ notes: ["before.md"], tree: ["before.md"] });
+    expect(after).toEqual({ notes: ["old.md"], tree: ["old.md"] });
+  });
+
+  it("drops the older answer when the newer one brought both", async () => {
+    const { after } = await newerThenOlder({ tree: nodes("new.md"), notes: named("new.md") });
+    expect(after).toEqual({ notes: ["new.md"], tree: ["new.md"] });
+  });
+});

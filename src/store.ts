@@ -397,8 +397,10 @@ let switchSeq = 0;
 let switchChain: Promise<unknown> = Promise.resolve();
 let treeTimer: number | undefined;
 // Reads of the tree and note list run side by side: an answer older than the one shown is dropped.
+// Each is counted on its own, since either read can fail while the other answers.
 let treeAsked = 0;
 let treeShown = 0;
+let notesShown = 0;
 // The two editors' save functions: the main one and the split view's right pane.
 let flushMain: Flush = async () => {};
 let flushSide: Flush = async () => {};
@@ -929,9 +931,12 @@ export const useApp = create<AppStore>((set, get) => {
       const mine = ++treeAsked;
       const [tree, notes] = await Promise.all([attempt(() => api.listTree()), api.listNotes().catch(() => null)]);
       // The folder was switched while this was read: the answer is the previous folder's.
-      if (get().vault?.root !== root || mine < treeShown) return;
-      if (notes) set({ notes });
-      if (!tree) return;
+      if (get().vault?.root !== root) return;
+      if (notes && mine > notesShown) {
+        notesShown = mine;
+        set({ notes });
+      }
+      if (!tree || mine < treeShown) return;
       treeShown = mine;
       set({ tree });
       const canvas = get().canvasView;
