@@ -150,6 +150,11 @@ export interface UnsavedHooks {
    * False: it could not be kept either; the edits stay unsaved and nothing may go on.
    */
   discard(): boolean;
+  /**
+   * The note at `path` is gone and its editor is about to close: deleted here (`byUser`), or by
+   * another program. The editor's last save must not make a note the user deleted again.
+   */
+  gone?(path: string, byUser: boolean): void;
 }
 
 interface AppStore {
@@ -548,11 +553,18 @@ export const useApp = create<AppStore>((set, get) => {
     if (closed.length) set({ closedTabs: [...get().closedTabs.filter((c) => !paths.includes(c.tab.path)), ...closed].slice(-20) });
   }
 
-  /** Drops tabs of notes `keep` rejects; if the shown note goes, another tab (or none) shows. */
-  function dropMissing(keep: (path: string) => boolean): boolean {
+  /**
+   * Drops tabs of notes `keep` rejects; if the shown note goes, another tab (or none) shows.
+   * `byUser`: the user deleted them here, rather than another program.
+   */
+  function dropMissing(keep: (path: string) => boolean, byUser = false): boolean {
     const split = get().splitPath;
-    if (split && !keep(split)) set({ splitPath: null });
+    if (split && !keep(split)) {
+      unsavedSide.gone?.(split, byUser);
+      set({ splitPath: null });
+    }
     const s = tabState();
+    if (s.active && !keep(s.active)) unsavedMain.gone?.(s.active, byUser);
     if (s.tabs.every((t) => keep(t.path)) && (!s.active || keep(s.active))) return false;
     let next = dropTabs(s, keep);
     if (next.active && !keep(next.active)) next = { ...next, active: next.tabs[0]?.path ?? null };
@@ -1541,7 +1553,7 @@ export const useApp = create<AppStore>((set, get) => {
       const ok = await attempt(() => api.deleteEntry(path).then(() => true));
       if (!ok) return;
       // The deleted note (or everything in the deleted folder) leaves its tabs.
-      dropMissing((p) => remapPath(p, path, "\0") === p);
+      dropMissing((p) => remapPath(p, path, "\0") === p, true);
       await recolor((p) => (remapPath(p, path, "\0") === p ? p : null));
       await get().refreshTree();
       get().toast(tx("휴지통으로 옮겼습니다"));

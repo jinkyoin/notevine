@@ -274,6 +274,8 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       return saver.save(force);
     };
 
+    /** The note was deleted: closing must not write it (see `gone` below). */
+    let noLastSave = false;
     let applyingExternal = false;
     /** Edits by the user (not reloads), counted so a reload sees typing during its read (P4). */
     let userEdits = 0;
@@ -635,6 +637,12 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         window.clearTimeout(timer);
         return true;
       },
+      gone: (p, byUser) => {
+        if (p !== path) return;
+        if (view) flushSheetEdits(view);
+        // Deleted by another program: ordinary unsaved text is still saved, which makes the note again.
+        noLastSave = byUser || !saver.dirty;
+      },
     });
 
     return () => {
@@ -643,7 +651,10 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         viewMemory.set(memoryKey, { anchor: sel.anchor, head: sel.head, top });
       }
       scrollEl?.removeEventListener("scroll", onScroll);
-      if (view) flushSheetEdits(view, true); // also a cell still being composed: it has no later save
+      // Also a cell still being composed: it has no later save. Not for a deleted note, which that
+      // alone would make again; what was typed while the user's delete was under way is kept aside.
+      if (view && !noLastSave) flushSheetEdits(view, true);
+      if (noLastSave && saver.dirty) saver.discard();
       window.clearTimeout(timer);
       void saver.dispose();
       disposed = true;
