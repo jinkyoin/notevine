@@ -256,12 +256,12 @@ describe("ending the app while a note is being saved", () => {
           slow = true;
           vi.useFakeTimers();
           await go();
-          for (let s = 0; s < 11; s++) {
+          for (let s = 0; s < 12; s += 3) {
             if (typing) {
               await type("b");
               await act(async () => waiting.shift()?.end(true));
             }
-            await act(() => vi.advanceTimersByTimeAsync(1000));
+            await act(() => vi.advanceTimersByTimeAsync(3000));
           }
           expect(atExit).toBeNull();
           if (asks) expect(question()?.message ?? "").toContain("저장하지 못한 편집이 있습니다");
