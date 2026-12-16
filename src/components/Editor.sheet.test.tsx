@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
+import { forceParsing } from "@codemirror/language";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 vi.mock("../lib/safeHtml", () => ({ safeHtml: (s: string) => s }));
@@ -41,13 +42,27 @@ function Pane() {
   );
 }
 const wait = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
+const views = () => [...host.querySelectorAll<HTMLElement>(".cm-editor")].flatMap((el) => EditorView.findFromDOM(el) ?? []);
+/**
+ * Waits until every open pane has its editor and the editor's text is parsed to the end. CodeMirror
+ * parses for 20 ms and goes on later: on a busy PC the sheet is still plain text then, with no cells.
+ */
+const ready = async () => {
+  const { openPath, splitPath } = useApp.getState();
+  const panes = [openPath, splitPath].filter(Boolean).length;
+  const parsed = () => views().length === panes && views().every((v) => forceParsing(v, v.state.doc.length));
+  for (let i = 0; i < 100 && !parsed(); i++) await wait(5);
+  expect(parsed()).toBe(true);
+};
 const text = () => EditorView.findFromDOM(host.querySelector(".cm-editor") as HTMLElement)!.state.doc.toString();
 const cell = () => host.querySelectorAll<HTMLInputElement>("input.cm-sheet-cell")[2];
 /** Types "한" into the cell holding "가"; the IME has not finished it. */
 const compose = () =>
   act(() => {
     const input = cell();
+    expect(input?.value).toBe("가");
     input.focus();
+    expect(document.activeElement).toBe(input);
     input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
     input.value = "한";
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -58,14 +73,17 @@ const drafts = () =>
     .filter((k) => k.startsWith("notevine.draft:"))
     .map((k) => JSON.parse(localStorage.getItem(k)!).text);
 /** The user types at the end of the note, outside the sheet. */
-const type = (t: string) =>
-  act(() => {
-    const v = EditorView.findFromDOM(host.querySelector(".cm-editor") as HTMLElement)!;
+const type = async (t: string) => {
+  await act(() => {
+    const v = views()[0];
     v.dispatch({ changes: { from: v.state.doc.length, insert: t }, userEvent: "input.type" });
   });
+  await ready(); // the change is parsed anew
+};
 const open = async (path: string) => {
   await act(async () => useApp.getState().openNote(path));
-  await wait(20);
+  expect(useApp.getState().openPath).toBe(path);
+  await ready();
 };
 
 describe("a sheet cell whose text is still being composed", () => {
@@ -93,8 +111,8 @@ describe("a sheet cell whose text is still being composed", () => {
     document.body.appendChild(host);
     root = createRoot(host);
     await act(async () => root.render(<Pane />));
-    await wait(20);
-    expect(cell().value).toBe("가");
+    await ready();
+    expect(cell()?.value).toBe("가");
   });
   afterEach(async () => {
     await act(async () => root.unmount());
@@ -174,8 +192,8 @@ describe("a sheet cell whose text is still being composed", () => {
 
   it("does not bring back the note when it is deleted from the right pane", async () => {
     await act(async () => useApp.setState({ openPath: "b.md", tabs: [{ path: "b.md", back: [], forward: [] }], splitPath: "a.md" }));
-    await wait(20);
-    expect(cell().value).toBe("가");
+    await ready();
+    expect(cell()?.value).toBe("가");
     await compose();
     await act(async () => useApp.getState().remove("a.md"));
     await wait(100);
