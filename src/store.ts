@@ -391,6 +391,9 @@ let unlistenChanges: UnlistenFn | null = null;
 let switchSeq = 0;
 let switchChain: Promise<unknown> = Promise.resolve();
 let treeTimer: number | undefined;
+// Reads of the tree and note list run side by side: an answer older than the one shown is dropped.
+let treeAsked = 0;
+let treeShown = 0;
 // The two editors' save functions: the main one and the split view's right pane.
 let flushMain: Flush = async () => {};
 let flushSide: Flush = async () => {};
@@ -681,8 +684,16 @@ export const useApp = create<AppStore>((set, get) => {
         }, 150);
       });
       // Indexing runs in the background after opening: reload the note list (link
-      // completion, idea board, folder views) once it is done.
-      const indexed = await listen("index-ready", () => void (get().vault && get().refreshTree()));
+      // completion, idea board, folder views) once it is done. It is told once per folder: told
+      // before this folder is on screen, the list read below may be from before it, so that is
+      // noted and the list read once more then. (The signal doesn't name its folder. One of the
+      // previous folder only costs an extra read; later signals still count.)
+      let shown = false;
+      let toldEarly = false;
+      const indexed = await listen("index-ready", () => {
+        if (!shown) toldEarly = true;
+        if (get().vault) void get().refreshTree();
+      });
       unlistenChanges = () => {
         changes();
         indexed();
@@ -724,6 +735,7 @@ export const useApp = create<AppStore>((set, get) => {
         splitPath: null,
         sidebarTab: get().sidebarTab === "ideas" && !config.preset_enabled ? "files" : get().sidebarTab,
       });
+      shown = true;
       if (railed) set({ rail: railed.entries });
       useAi.getState().restore(snap?.ai);
       if (!temporary) await api.railSetActive(info.root).catch(() => {});
@@ -745,6 +757,7 @@ export const useApp = create<AppStore>((set, get) => {
         const last = ws?.open_path && exists(ws.open_path) ? ws.open_path : saved[0];
         if (last) get().openNote(last);
       }
+      if (toldEarly && !snap?.tree) void get().refreshTree(); // with a kept tree it was just read again
 
       // The history policy (FR-HIS-08) is applied each time the vault opens.
       if (config.history_thin_days || config.history_delete_days) void api.pruneHistory(false).catch(() => {});
@@ -901,11 +914,13 @@ export const useApp = create<AppStore>((set, get) => {
 
     async refreshTree() {
       const root = get().vault?.root;
+      const mine = ++treeAsked;
       const [tree, notes] = await Promise.all([attempt(() => api.listTree()), api.listNotes().catch(() => null)]);
       // The folder was switched while this was read: the answer is the previous folder's.
-      if (get().vault?.root !== root) return;
+      if (get().vault?.root !== root || mine < treeShown) return;
       if (notes) set({ notes });
       if (!tree) return;
+      treeShown = mine;
       set({ tree });
       const canvas = get().canvasView;
       if (canvas && !findNode(tree, canvas)) set({ canvasView: null });
