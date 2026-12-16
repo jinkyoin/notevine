@@ -300,7 +300,7 @@ describe("reloading a note another program changed", () => {
     await act(async () => heldWrites.shift()!());
     await wait(0);
     // The file is locked by now: the save of the newest text fails.
-    await act(async () => failWrites.at(-1)!());
+    await act(async () => failWrites[failWrites.length - 1]());
     await wait(0);
     await act(async () => useApp.getState().confirm!.resolve(true)); // "저장하지 않고 진행": kept aside, it says
     expect(await left).toBe(true);
