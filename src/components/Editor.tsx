@@ -252,8 +252,10 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
             : tx("다른 프로그램이 이 노트를 동시에 고쳤습니다. 내 변경은 \"{0}\"로 저장했습니다", conflict);
           toast(message, "error", { label: tx("열기"), run: () => openNote(conflict) });
           await refreshTree();
-          // After a move there is nothing at `path` to read back.
-          if (!moved && !disposed && !saver.dirty) await reload();
+          // After a move there is nothing at `path` to read back. With newer text on its way (typed,
+          // or in a save waiting behind this one) the note is not read: that save has to meet the
+          // conflict too, not overwrite the other program's text, and the editor keeps the newest text.
+          if (!moved && !disposed && !saver.dirty && !saver.queued) await reload();
         }
         useApp.getState().noteSaved();
       },
@@ -304,6 +306,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         if (text === mine) return;
         if (userEdits === edits && !saver.dirty) {
           if (!disposed) showDisk(text);
+          else how = "clean"; // nothing typed: a waiting Ctrl+S must not write the old text back
           return;
         }
         // Typed while the note was read: a conflict. The disk text stays, mine goes to a copy
@@ -350,10 +353,10 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         if (saver.dirty) return;
         // A write on its way goes first: read before it lands, the disk text would count as the
         // note's own and the write would then overwrite it. (A write that meets the change reports
-        // a conflict and reloads by itself.)
+        // a conflict and reloads by itself, also one asked while this waited.)
         void saver
           .save()
-          .then(() => (disposed || saver.dirty ? undefined : reload()))
+          .then(() => (disposed || saver.pending() ? undefined : reload()))
           .catch((e) => toast(tx("노트를 다시 읽지 못했습니다: {0}", errorMessage(e)), "error"));
       }
     });

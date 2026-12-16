@@ -24,6 +24,8 @@ export interface Saver {
   /** Edits not yet on disk, or a write still running. */
   pending(): boolean;
   readonly dirty: boolean;
+  /** Another save waits behind the running write: it holds text of its own, not yet on disk. */
+  readonly queued: boolean;
   readonly disposed: boolean;
   /**
    * The user goes on without saving: the text is kept aside and no longer counts as unsaved.
@@ -110,6 +112,9 @@ export function createSaver(deps: SaverDeps): Saver {
     pending: () => dirty || writing > 0,
     get dirty() {
       return dirty;
+    },
+    get queued() {
+      return writing > 1;
     },
     get disposed() {
       return disposed;

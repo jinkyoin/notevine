@@ -39,6 +39,8 @@ let created: { dir: string; name: string | undefined; text: string | undefined }
 /** Conflict copies the backend made for a write that met another program's change. */
 let backendCopies: string[];
 let heldWrites: (() => void)[];
+/** Make the held writes fail instead, in the order they were asked. */
+let failWrites: (() => void)[];
 let holdWrites: boolean;
 let createFails: boolean;
 /** Order of backend calls for the note. */
@@ -53,6 +55,7 @@ function fakeBackend() {
   writes = [];
   created = [];
   heldWrites = [];
+  failWrites = [];
   holdWrites = false;
   createFails = false;
   calls = [];
@@ -65,7 +68,10 @@ function fakeBackend() {
   });
   vi.spyOn(api, "writeNote").mockImplementation(async (path, text) => {
     calls.push("write");
-    if (holdWrites) await new Promise<void>((resolve) => heldWrites.push(resolve));
+    if (holdWrites) await new Promise<void>((resolve, reject) => {
+      heldWrites.push(resolve);
+      failWrites.push(() => reject({ code: "io", message: "잠김" }));
+    });
     calls.push("written");
     if (path === PATH && known !== null && known !== disk) {
       // Another program wrote since the note was read: disk stays, the text goes beside it.
@@ -259,5 +265,60 @@ describe("reloading a note another program changed", () => {
     const held = emergency.unkeptList();
     expect(held.map((u) => u.text)).toEqual(["첫 줄\n내 입력"]);
     held.forEach(emergency.forgetUnkept);
+  });
+
+  // A save already waiting behind a write holds the text it will write. When that write meets the
+  // other program's change, reading the note again would count the disk text as the note's own (the
+  // waiting save then overwrites it) and put it in the editor in place of the newest typing.
+  it("does not reload over a newer save waiting behind a write that met the change", async () => {
+    holdWrites = true;
+    await type("하나");
+    await wait(150); // the autosave reached the backend and is not answered yet
+    await type("둘");
+    const left = useApp.getState().flushEditor(); // leaving the note saves the newest text first
+    await external("다른 프로그램\n");
+    await act(async () => heldWrites.shift()!());
+    await wait(0);
+    expect(text()).toContain("하나둘");
+    holdWrites = false;
+    await act(async () => heldWrites.splice(0).forEach((go) => go()));
+    await act(() => left);
+    await wait(50);
+
+    expect(disk).toBe("다른 프로그램\n");
+    expect(backendCopies).toContain("첫 줄\n하나둘");
+    expect(text()).toBe("다른 프로그램\n"); // the last save met the change too and reloads
+  });
+
+  it("keeps the newest text aside when that waiting save fails and the user goes on", async () => {
+    holdWrites = true;
+    await type("하나");
+    await wait(150);
+    await type("둘");
+    const left = useApp.getState().flushOrAsk();
+    await external("다른 프로그램\n");
+    await act(async () => heldWrites.shift()!());
+    await wait(0);
+    // The file is locked by now: the save of the newest text fails.
+    await act(async () => failWrites.at(-1)!());
+    await wait(0);
+    await act(async () => useApp.getState().confirm!.resolve(true)); // "저장하지 않고 진행": kept aside, it says
+    expect(await left).toBe(true);
+
+    const kept = Object.keys(localStorage).filter((k) => k.startsWith("notevine.draft:"));
+    expect(kept.map((k) => JSON.parse(localStorage.getItem(k)!).text)).toEqual(["첫 줄\n하나둘"]);
+  });
+
+  it("does not write the old text back when Ctrl+S meets the reload of a note being closed", async () => {
+    holdReads = true;
+    await external("다른 프로그램\n");
+    await wait(0);
+    void useApp.getState().flushEditor(true); // Ctrl+S: waits for the read
+    await act(async () => root.render(<></>)); // nothing typed: the note closes at once
+    await act(async () => heldReads.shift()!());
+    await wait(50);
+
+    expect(writes).toEqual([]);
+    expect(disk).toBe("다른 프로그램\n");
   });
 });
