@@ -4,6 +4,8 @@ import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { errorMessage } from "./api";
 import { useApp } from "./store";
+import { exitDeps } from "./exit";
+import { exitWhenSaved } from "./lib/quit";
 import { tx } from "./i18n";
 
 /** Looks for a new version and offers it. `quiet`: at start-up, says nothing unless there is one. */
@@ -18,14 +20,22 @@ export async function checkForUpdate(quiet: boolean): Promise<void> {
     const notes = update.body?.trim() ? `\n\n${update.body.trim()}` : "";
     const ok = await ask(tx("새 버전 {0}", update.version), tx("지금 받아 설치하고 Notevine을 다시 시작할까요?{0}", notes), tx("설치"));
     if (!ok) return;
-    // Installing restarts the app: unsaved edits would be lost.
-    if ((await flushEditor()) === false) {
-      toast(tx("저장하지 못한 편집이 있어 업데이트를 설치하지 않았습니다"), "error");
-      return;
-    }
+    const notSaved = () => toast(tx("저장하지 못한 편집이 있어 업데이트를 설치하지 않았습니다"), "error");
+    // Installing restarts the app: unsaved edits would be lost. Not worth a download if they can't be saved now.
+    if ((await flushEditor()) === false) return notSaved();
     toast(tx("업데이트를 받는 중입니다…"));
-    await update.downloadAndInstall();
-    await relaunch();
+    await update.download();
+    // On Windows the installer ends the app from inside install(), so what was typed during the
+    // download is saved before it.
+    if (!(await exitWhenSaved(exitDeps, () => update.install()))) {
+      void update.close().catch(() => {}); // lets the downloaded file go
+      return notSaved();
+    }
+    // Elsewhere it comes back, and the app ends with the restart: checked again.
+    exitDeps.lockInput(false);
+    if (!(await exitWhenSaved(exitDeps, relaunch))) {
+      toast(tx("업데이트를 설치했지만 저장하지 못한 편집이 있어 다시 시작하지 않았습니다. 저장한 뒤 앱을 다시 시작하세요"), "error");
+    }
   } catch (e) {
     if (!quiet) toast(tx("업데이트를 확인하지 못했습니다: {0}", errorMessage(e)), "error");
   }

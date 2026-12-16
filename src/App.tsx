@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { api } from "./api";
+import { api, errorMessage } from "./api";
 import { applyTheme, useApp } from "./store";
 import { registerAppCommands } from "./appCommands";
 import { StartScreen } from "./components/StartScreen";
@@ -10,8 +10,8 @@ import { Toasts } from "./components/Toasts";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { AreaBoundary } from "./components/ErrorBoundary";
 import { UnkeptNotice } from "./components/UnkeptNotice";
-import { createQuit, flushBeforeQuit } from "./lib/quit";
-import { canvasSavesSettled } from "./lib/canvasSaves";
+import { createQuit } from "./lib/quit";
+import { exitDeps } from "./exit";
 import LockGate from "./lock/LockGate";
 import { useLock, whenUnlocked } from "./lock/lockStore";
 import { tx } from "./i18n";
@@ -35,9 +35,8 @@ export default function App() {
       await win.show();
       await win.setFocus();
     };
-    const quit = createQuit({
-      // Board saves still on their way, a kept board's copy too, finish before the app goes (FR-VLT-07).
-      flush: () => flushBeforeQuit({ flushEditor: () => useApp.getState().flushEditor(true), savesSettled: canvasSavesSettled }),
+    const ending = createQuit({
+      ...exitDeps,
       locked: () => useLock.getState().status?.locked === true,
       // The window may be hidden in the tray; if it can't be shown the question still waits.
       confirmDiscard: async () => {
@@ -52,6 +51,8 @@ export default function App() {
       },
       destroy: () => win.destroy(),
     });
+    // The window would not close: the app goes on, and says so.
+    const quit = () => ending().catch((e) => useApp.getState().toast(errorMessage(e), "error"));
     const unlisten = win.onCloseRequested(async (e) => {
       e.preventDefault();
       const tray = await api.appSettings().then((s) => s.tray).catch(() => false);

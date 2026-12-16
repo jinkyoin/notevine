@@ -1011,6 +1011,7 @@
  "저장하지 못한 편집이 있습니다. 저장하지 않고 종료할까요?": "Some edits could not be saved. Quit without saving them?",
  "저장하지 않고 종료": "Quit without saving",
  "저장하지 못한 편집이 있어 업데이트를 설치하지 않았습니다": "Some edits could not be saved, so the update was not installed",
+ "업데이트를 설치했지만 저장하지 못한 편집이 있어 다시 시작하지 않았습니다. 저장한 뒤 앱을 다시 시작하세요": "The update was installed, but some edits could not be saved, so Notevine was not restarted. Save them, then restart the app",
  "너무 많이 틀렸습니다. {0}초 뒤에 다시 입력하세요.": "Too many wrong tries. Try again in {0} seconds.",
  "비밀번호가 맞지 않습니다.": "The password is wrong.",
  "잠금 상태를 확인하지 못했습니다": "Could not check the lock state",

@@ -259,7 +259,13 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         }
         useApp.getState().noteSaved();
       },
-      keep: keepAside,
+      keep: (text, gen) => {
+        const r = keepAside(text, gen);
+        // The editor is gone and app data refused its text: held in memory, to copy from the notice
+        // (UnkeptNotice), and a quit asks first.
+        if (r === "failed" && disposed) holdUnkept({ root, path, text });
+        return r;
+      },
       drop: (gen) => dropDraft(root, path, gen),
       state: setSaveState,
       failed: (e) => toast(tx("저장하지 못했습니다: {0}", errorMessage(e)), "error"),
@@ -627,8 +633,9 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     };
 
     setFlushEditor((force) => save(force), side, {
-      pending: () => {
-        if (view) flushSheetEdits(view);
+      pending: (quitting) => {
+        // Before a quit also a cell still being composed, as it has no later save; it stays editable.
+        if (view) flushSheetEdits(view, quitting);
         return saver.pending();
       },
       discard: () => {

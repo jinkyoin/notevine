@@ -8,6 +8,8 @@ import { dropKeptBoard, keepBoard, keptBoardsOf } from "./keptBoards";
 function quitWith(confirmDiscard: () => Promise<boolean>) {
   const d = {
     flush: () => flushBeforeQuit({ flushEditor: async () => true, savesSettled: async () => {} }),
+    unsaved: () => false,
+    lockInput: () => {},
     locked: vi.fn(() => false),
     confirmDiscard: vi.fn(confirmDiscard),
     holdLocked: vi.fn(async () => {}),

@@ -143,8 +143,11 @@ export type Flush = (force?: boolean) => Promise<boolean | void>;
 
 /** What an editor tells about edits not yet on disk (NFR-REL-01). */
 export interface UnsavedHooks {
-  /** True while there are edits not yet saved, or a save is still running. */
-  pending(): boolean;
+  /**
+   * True while there are edits not yet saved, or a save is still running. `quitting`: the app is
+   * about to end, so text still being composed counts too.
+   */
+  pending(quitting?: boolean): boolean;
   /**
    * The user chose to go on without saving: keep the text aside (drafts) and stop saving it.
    * False: it could not be kept either; the edits stay unsaved and nothing may go on.
@@ -243,6 +246,8 @@ interface AppStore {
   switching: string | null;
   /** From the save at the start of a folder switch until it ends: editors take no typing then. */
   switchLocked: boolean;
+  /** The app is ending (lib/quit): everything is saved, so nothing more may be typed. */
+  exitLocked: boolean;
   /** The start screen is shown over the open folder to add another one ("노트 폴더 더 열기"). */
   adding: boolean;
   /** Reads the rail file into `rail`; null when it was never saved. */
@@ -412,6 +417,11 @@ const flushBoth: Flush = async (force) => {
 const noUnsaved: UnsavedHooks = { pending: () => false, discard: () => true };
 let unsavedMain = noUnsaved;
 let unsavedSide = noUnsaved;
+/** True while an open editor holds text not on disk, asked right before the app ends. */
+export function editorsUnsaved(): boolean {
+  // Both are asked: asking takes in a sheet cell being written.
+  return [unsavedMain, unsavedSide].map((u) => u.pending(true)).some(Boolean);
+}
 /** The save question being decided: one at a time, the next move waits for its answer. */
 let deciding: Promise<boolean> | null = null;
 function decide(run: () => Promise<boolean>): Promise<boolean> {
@@ -630,6 +640,7 @@ export const useApp = create<AppStore>((set, get) => {
     tempVault: null,
     switching: null,
     switchLocked: false,
+    exitLocked: false,
     adding: false,
     tree: [],
     notes: [],

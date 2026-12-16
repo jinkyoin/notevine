@@ -48,6 +48,19 @@ export interface Saver {
   hold(): (how?: "write" | "clean" | "failed") => void;
 }
 
+/** Last saves of closed editors still on their way. Their editors are gone: only this list knows them. */
+const closing = new Set<Promise<boolean>>();
+
+/** True while a closed editor's text is neither in its note nor kept aside yet. */
+export function closingSaves(): boolean {
+  return closing.size > 0;
+}
+
+/** Settles when no closed editor's save is on its way, also ones closed while it waited. */
+export async function closingSavesSettled(): Promise<void> {
+  while (closing.size) await Promise.all(closing);
+}
+
 export function createSaver(deps: SaverDeps): Saver {
   let dirty = false;
   let disposed = false;
@@ -136,6 +149,8 @@ export function createSaver(deps: SaverDeps): Saver {
     dispose() {
       const last = save();
       disposed = true;
+      closing.add(last);
+      void last.finally(() => closing.delete(last));
       return last;
     },
     hold() {

@@ -3,6 +3,8 @@ import { createQuit, type QuitDeps } from "./quit";
 
 const deps = (over: Partial<QuitDeps> = {}) => ({
   flush: vi.fn(async (): Promise<boolean | void> => true),
+  unsaved: vi.fn(() => false),
+  lockInput: vi.fn(),
   locked: vi.fn(() => false),
   confirmDiscard: vi.fn(async () => false),
   holdLocked: vi.fn(async () => {}),

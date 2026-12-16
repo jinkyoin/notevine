@@ -216,6 +216,8 @@ describe("area error boundaries", () => {
       const destroy = vi.fn(async () => {});
       const quit = createQuit({
         flush: () => flushBeforeQuit({ flushEditor: async () => true, savesSettled: async () => {} }),
+        unsaved: () => false,
+        lockInput: () => {},
         locked: () => false,
         confirmDiscard,
         holdLocked: async () => {},
