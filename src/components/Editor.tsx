@@ -643,7 +643,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         viewMemory.set(memoryKey, { anchor: sel.anchor, head: sel.head, top });
       }
       scrollEl?.removeEventListener("scroll", onScroll);
-      if (view) flushSheetEdits(view);
+      if (view) flushSheetEdits(view, true); // also a cell still being composed: it has no later save
       window.clearTimeout(timer);
       void saver.dispose();
       disposed = true;
