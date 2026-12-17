@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::drive::{self, DriveConflict, DriveKind, DriveRoot, Placement};
 use crate::error::{AppError, AppResult};
-use crate::history::{History, Origin};
+use crate::history::{History, MovedHistory, Origin};
 use crate::index::{Index, LinkRef};
 use crate::paths::{
     self, APP_DIR, check_rel, file_name, is_hidden, is_note, join_rel, name_key, normalize_rel, parent_rel,
@@ -76,6 +76,19 @@ pub struct SaveOutcome {
     pub moved: Option<String>,
 }
 
+/// One note whose links a rename/move rewrites.
+struct LinkUpdate {
+    /// Where the note is before the move.
+    before_path: String,
+    /// Where the note is after the move (differs from `before_path` for notes moved along).
+    path: String,
+    /// Its text as read when the plan was made.
+    before: String,
+    /// Its text with the links changed.
+    text: String,
+    count: usize,
+}
+
 /// A note whose links a rename/move would rewrite (SCR-15).
 #[derive(Debug, Clone, Serialize)]
 pub struct LinkChange {
@@ -109,6 +122,10 @@ pub struct Vault {
     /// old path that arrives late (it waited on the vault while a rename ran) never writes the
     /// old file back nor over the moved one: it goes to a conflict copy beside the moved file.
     moved_away: Mutex<HashMap<String, String>>,
+    /// Runs once between writing a note's temp file and putting it in place: tests use it
+    /// to play another program writing the note at that moment.
+    #[cfg(test)]
+    before_replace: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// Where a board save went ([`Vault::save_board`]).
@@ -121,8 +138,41 @@ pub struct BoardSaved {
     pub conflict: bool,
 }
 
+/// What has to be on disk for [`Vault::replace_note`] to put a new text there. Looked at again
+/// before every try, since another program can write while the app waits for a lock.
+#[derive(Clone, Copy)]
+enum Expect<'a> {
+    /// Anything: the caller decided already.
+    Any,
+    /// A file with this hash, or none: an editor save writes a deleted note again, or the
+    /// text open in the editor would be lost.
+    Unchanged(&'a str),
+    /// A file with this hash. A note deleted outside stays deleted (link fixes, undo).
+    Exactly(&'a str),
+    /// No file: the app is making a new one.
+    Absent,
+}
+
+impl Expect<'_> {
+    fn holds(self, p: &Path) -> std::io::Result<bool> {
+        Ok(match self {
+            Expect::Any => true,
+            Expect::Unchanged(hash) => disk_hash(p)?.is_none_or(|h| h == hash),
+            Expect::Exactly(hash) => disk_hash(p)?.is_some_and(|h| h == hash),
+            Expect::Absent => !p.try_exists()?,
+        })
+    }
+}
+
+/// What an editor save started from: the note folder, and the note's hash as the app knew it
+/// then. Kept over the tries of one save ([`Vault::save_note_since`]), during which the vault
+/// is let go: a hash read later could be that of an outside change, and the save would
+/// overwrite it.
+#[derive(Default)]
+pub struct SaveBase(Option<(PathBuf, Option<String>)>);
+
 /// `p` is `dir` or inside it.
-fn under(p: &str, dir: &str) -> bool {
+pub(crate) fn under(p: &str, dir: &str) -> bool {
     p == dir || p.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
 }
 
@@ -161,6 +211,8 @@ impl Vault {
             index,
             known: Mutex::new(HashMap::new()),
             moved_away: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            before_replace: Mutex::new(None),
         })
     }
 
@@ -357,18 +409,49 @@ impl Vault {
     /// Writes through a temp file and rename so a crash never leaves a half-written
     /// note (NFR-REL-01).
     pub fn write_note(&self, rel: &str, content: &str) -> AppResult<()> {
+        self.replace_note(rel, content, Expect::Any).map(|_| ())
+    }
+
+    /// [`Self::write_note`]. The file on disk is checked right before the new text takes its
+    /// place, at every try, and left alone (returning false) if it is not as `expect` says:
+    /// another program wrote, made or deleted it meanwhile (P14).
+    fn replace_note(&self, rel: &str, content: &str, expect: Expect) -> AppResult<bool> {
+        drive::wait_together(|| self.replace_note_now(rel, content, expect))
+    }
+
+    fn replace_note_now(&self, rel: &str, content: &str, expect: Expect) -> AppResult<bool> {
         let p = self.abs(rel)?;
         let dir = p.parent().ok_or_else(|| AppError::OutsideVault(rel.to_string()))?;
-        fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!(".{}.notevine-tmp", file_name(&normalize_rel(rel))));
-        drive::retry_locked(|| fs::write(&tmp, content))?;
-        if let Err(e) = drive::retry_locked(|| fs::rename(&tmp, &p)) {
+        drive::give_up_if_held(&p)?;
+        if !matches!(expect, Expect::Exactly(_)) {
+            fs::create_dir_all(dir)?;
+        }
+        // Its own temp file, so the app and the MCP server saving the same note never share
+        // one, and nothing left at a temp name blocks the save (P14).
+        let tmp = dir.join(temp_name(file_name(&normalize_rel(rel))));
+        // The text reaches the disk before the rename makes it the note, so a power cut
+        // right after a save leaves the old or the new text, never an empty file (P8).
+        if let Err(e) = drive::retry_locked(|| write_synced(&tmp, content.as_bytes())) {
             let _ = fs::remove_file(&tmp);
             return Err(e.into());
         }
+        #[cfg(test)]
+        if let Some(f) = self.before_replace.lock().unwrap().take() {
+            f();
+        }
+        let placed = drive::retry_locked(|| {
+            if !expect.holds(&p)? {
+                return Ok(false);
+            }
+            fs::rename(&tmp, &p).map(|()| true)
+        });
+        if !matches!(placed, Ok(true)) {
+            let _ = fs::remove_file(&tmp);
+            return placed.map_err(Into::into);
+        }
         // A file now at a path something was moved from is a new one, not the moved one.
         self.moved_away().remove(&normalize_rel(rel));
-        Ok(())
+        Ok(true)
     }
 
     /// Saves a board from its page ([`Self::save_text`]). A save that waited while the board
@@ -383,9 +466,14 @@ impl Vault {
         let dir = parent_rel(&to).to_string();
         let stem = file_name(&to).trim_end_matches(".canvas").to_string();
         let stamp = chrono::Local::now().format("%Y-%m-%d %H%M");
-        let copy = join_rel(&dir, &self.unique_name(&dir, &format!("{stem} (충돌 {stamp})"), ".canvas")?);
-        self.save_text(&copy, content)?;
-        Ok(BoardSaved { path: copy, conflict: true })
+        loop {
+            let copy = join_rel(&dir, &self.unique_name(&dir, &format!("{stem} (충돌 {stamp})"), ".canvas")?);
+            // Another program may take the name first: then the next free one.
+            if self.replace_note(&copy, content, Expect::Absent)? {
+                self.known().insert(copy.clone(), content_hash(content));
+                return Ok(BoardSaved { path: copy, conflict: true });
+            }
+        }
     }
 
     /// Saves a text file the app edits that is not a note (a `.canvas` board):
@@ -405,10 +493,35 @@ impl Vault {
     /// renamed or moved goes to a conflict copy beside the note's new path (given in
     /// `conflict`, the new path in `moved`); it never brings the old file back nor writes
     /// over the moved note.
+    #[cfg(test)]
     pub fn save_note(&self, rel: &str, content: &str, force: bool) -> AppResult<SaveOutcome> {
+        self.save_note_since(rel, content, force, &mut SaveBase::default())
+    }
+
+    /// [`Self::save_note`], which can be tried again after letting the vault go while another
+    /// program holds the file ([`drive::retry_released`]). Every try looks again at whether the
+    /// same folder is open, the note was moved and its file is unchanged since `base`, which the
+    /// first try fills in.
+    pub fn save_note_since(
+        &self,
+        rel: &str,
+        content: &str,
+        force: bool,
+        base: &mut SaveBase,
+    ) -> AppResult<SaveOutcome> {
         let rel = normalize_rel(rel);
+        let (root, expected) = base.0.get_or_insert_with(|| (self.root.clone(), self.known().get(&rel).cloned()));
+        if *root != self.root {
+            return Err(AppError::NoVault); // the note's folder was closed: never write into this one
+        }
         let Some(to) = self.moved_target(&rel)? else {
-            return self.save_note_from(&rel, content, force, Origin::App);
+            // The app itself made, restored or read a note here between two tries of a save that
+            // knew of none: that one stays.
+            if expected.is_none() && self.known().contains_key(&rel) {
+                let conflict = self.conflict_copy(&rel, content)?;
+                return Ok(SaveOutcome { warning: None, conflict: Some(conflict), moved: None });
+            }
+            return self.save_over(&rel, content, force, Origin::App, expected.as_deref());
         };
         let conflict = self.conflict_copy(&to, content)?;
         Ok(SaveOutcome { warning: None, conflict: Some(conflict), moved: Some(to) })
@@ -417,25 +530,60 @@ impl Vault {
     /// [`Self::save_note`], recording who wrote it.
     pub fn save_note_from(&self, rel: &str, content: &str, force: bool, origin: Origin) -> AppResult<SaveOutcome> {
         let rel = normalize_rel(rel);
-        let abs = self.abs(&rel)?;
         let expected = self.known().get(&rel).cloned();
-        if let Some(expected) = expected
-            && abs.is_file()
-            && content_hash(&fs::read_to_string(&abs)?) != expected
-        {
-            let conflict = self.conflict_copy(&rel, content)?;
-            return Ok(SaveOutcome { warning: None, conflict: Some(conflict), moved: None });
+        self.save_over(&rel, content, force, origin, expected.as_deref())
+    }
+
+    /// Saves over the text with the hash `expected` (`None`: whatever is there). Anything else
+    /// on disk stays, and the new text goes to a conflict copy. The waits for a held file are
+    /// one [`drive::retry_locked`] long in all, also when it is first held for reading and then
+    /// only for replacing.
+    fn save_over(
+        &self,
+        rel: &str,
+        content: &str,
+        force: bool,
+        origin: Origin,
+        expected: Option<&str>,
+    ) -> AppResult<SaveOutcome> {
+        let abs = self.abs(rel)?;
+        let expect = expected.map_or(Expect::Any, Expect::Unchanged);
+        drive::wait_together(|| {
+            // Checked once before writing and again right before the new text takes the file's
+            // place (`replace_note`), so an outside change in between is kept too.
+            if drive::retry_locked(|| expect.holds(&abs))?
+                && let Some(saved) = self.write_recorded(rel, content, force, origin, expect)?
+            {
+                return Ok(saved);
+            }
+            let conflict = self.conflict_copy(rel, content)?;
+            Ok(SaveOutcome { warning: None, conflict: Some(conflict), moved: None })
+        })
+    }
+
+    /// Writes a note and its history snapshot and index rows. `None` when the file on disk was
+    /// not as `expect` says: nothing was written.
+    fn write_recorded(
+        &self,
+        rel: &str,
+        content: &str,
+        force: bool,
+        origin: Origin,
+        expect: Expect,
+    ) -> AppResult<Option<SaveOutcome>> {
+        if !self.replace_note(rel, content, expect)? {
+            return Ok(None);
         }
-        self.write_note(&rel, content)?;
-        self.known().insert(rel.clone(), content_hash(content));
+        self.known().insert(rel.to_string(), content_hash(content));
         let mut warnings = Vec::new();
-        if let Err(e) = self.history.record(&rel, content, origin, force) {
+        if let Err(e) = self.history.record(rel, content, origin, force) {
             warnings.push(e.to_string());
         }
-        if let Err(e) = self.index.upsert_file(&self.root, &rel) {
+        if let Err(e) = self.index.upsert_file(&self.root, rel) {
             warnings.push(format!("검색 인덱스: {e}"));
         }
-        Ok(SaveOutcome { warning: (!warnings.is_empty()).then(|| warnings.join("; ")), conflict: None, moved: None })
+        let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
+        Ok(Some(SaveOutcome { warning, conflict: None, moved: None }))
     }
 
     /// Writes `content` next to `rel` as "이름 (충돌 2026-10-28 1432).md".
@@ -444,10 +592,14 @@ impl Vault {
         let name = file_name(rel);
         let stem = if is_note(name) { &name[..name.len() - 3] } else { name };
         let stamp = chrono::Local::now().format("%Y-%m-%d %H%M");
-        let new_name = self.unique_name(&dir, &format!("{stem} (충돌 {stamp})"), ".md")?;
-        let conflict = join_rel(&dir, &new_name);
-        self.save_note(&conflict, content, true)?;
-        Ok(conflict)
+        loop {
+            let new_name = self.unique_name(&dir, &format!("{stem} (충돌 {stamp})"), ".md")?;
+            let conflict = join_rel(&dir, &new_name);
+            // Another program may take the name first: then the next free one.
+            if self.write_recorded(&conflict, content, true, Origin::App, Expect::Absent)?.is_some() {
+                return Ok(conflict);
+            }
+        }
     }
 
     /// Handles a note changed on disk by another program (FR-VLT-04, FR-HIS-03).
@@ -480,18 +632,37 @@ impl Vault {
     }
 
     /// Keeps history, index and known hashes attached to a moved note or folder (FR-HIS-07).
-    fn after_move(&self, from: &str, to: &str) -> AppResult<()> {
-        {
-            let mut known = self.known();
-            let prefix = format!("{from}/");
-            let moved: Vec<_> = known.keys().filter(|k| *k == from || k.starts_with(&prefix)).cloned().collect();
-            for k in moved {
-                if let Some(h) = known.remove(&k) {
-                    known.insert(format!("{to}{}", &k[from.len()..]), h);
-                }
+    /// `history` gets what moved in the history, also when a later step fails, for
+    /// [`Self::undo_after_move`].
+    fn after_move(&self, from: &str, to: &str, history: &mut Option<MovedHistory>) -> AppResult<()> {
+        self.move_known(from, to);
+        *history = Some(self.history.rename_path(from, to)?);
+        self.move_index(from, to)
+    }
+
+    /// Puts back what [`Self::after_move`] did, after the file itself is back at `from`. Only
+    /// the history it moved goes back: the rest at `to` is another note's (one deleted
+    /// earlier). The files are what matter, so a failure here does not stop the undo.
+    fn undo_after_move(&self, from: &str, to: &str, history: Option<&MovedHistory>) {
+        self.move_known(to, from);
+        if let Some(moved) = history {
+            let _ = self.history.undo_rename(from, to, moved);
+            // The index was only touched once the history had moved.
+            let _ = self.move_index(to, from);
+        }
+    }
+
+    fn move_known(&self, from: &str, to: &str) {
+        let mut known = self.known();
+        let moved: Vec<_> = known.keys().filter(|k| under(k, from)).cloned().collect();
+        for k in moved {
+            if let Some(h) = known.remove(&k) {
+                known.insert(format!("{to}{}", &k[from.len()..]), h);
             }
         }
-        self.history.rename_path(from, to)?;
+    }
+
+    fn move_index(&self, from: &str, to: &str) -> AppResult<()> {
         self.index.rename(from, to)?;
         // Re-read moved notes: their relative markdown links now resolve from a new
         // folder, and a file renamed to .md only now becomes a note.
@@ -556,21 +727,28 @@ impl Vault {
         origin: Origin,
     ) -> AppResult<String> {
         let dir_rel = normalize_rel(dir_rel);
-        let name = match name {
-            Some(n) => {
-                let n = with_md(n.trim());
-                validate_name(&n)?;
-                if self.sibling_exists(&dir_rel, &n, None)? {
-                    return Err(AppError::AlreadyExists(join_rel(&dir_rel, &n)));
+        loop {
+            let file = match name {
+                Some(n) => {
+                    let n = with_md(n.trim());
+                    validate_name(&n)?;
+                    if self.sibling_exists(&dir_rel, &n, None)? {
+                        return Err(AppError::AlreadyExists(join_rel(&dir_rel, &n)));
+                    }
+                    n
                 }
-                n
+                None => self.unique_name(&dir_rel, UNTITLED, ".md")?,
+            };
+            let rel = join_rel(&dir_rel, &file);
+            // Sealed, so the first real edit becomes its own version.
+            if self.write_recorded(&rel, content, true, origin, Expect::Absent)?.is_some() {
+                return Ok(rel);
             }
-            None => self.unique_name(&dir_rel, UNTITLED, ".md")?,
-        };
-        let rel = join_rel(&dir_rel, &name);
-        // Sealed, so the first real edit becomes its own version.
-        self.save_note_from(&rel, content, true, origin)?;
-        Ok(rel)
+            // Another program made a file there just now.
+            if name.is_some() {
+                return Err(AppError::AlreadyExists(rel));
+            }
+        }
     }
 
     pub fn create_folder(&self, parent_rel: &str, name: &str) -> AppResult<String> {
@@ -628,19 +806,52 @@ impl Vault {
         Ok(new_rel)
     }
 
+    /// [`Self::rename_notes`] and then the boards.
+    #[cfg(test)]
     pub fn rename(&self, rel: &str, new_name: &str, update_links: bool) -> AppResult<String> {
+        let to = self.rename_notes(rel, new_name, update_links)?;
+        if update_links {
+            let _ = self.retarget_boards(&normalize_rel(rel), &to);
+        }
+        Ok(to)
+    }
+
+    /// [`Self::move_notes`] and then the boards.
+    #[cfg(test)]
+    pub fn move_to(&self, rel: &str, new_parent_rel: &str, update_links: bool) -> AppResult<String> {
+        let to = self.move_notes(rel, new_parent_rel, update_links)?;
+        if update_links {
+            let _ = self.retarget_boards(&normalize_rel(rel), &to);
+        }
+        Ok(to)
+    }
+
+    /// Canvas cards follow a renamed or moved note too. Apart from the rename, which stands
+    /// also when a board can't be changed, and can be run again: a board already changed has
+    /// nothing left to change.
+    pub fn retarget_boards(&self, from: &str, to: &str) -> AppResult<()> {
+        if from != to {
+            crate::canvas::retarget(self, from, to)?;
+        }
+        Ok(())
+    }
+
+    /// Renames a note, folder or other file, with the links in other notes when asked. The boards
+    /// are left to [`Self::retarget_boards`].
+    pub fn rename_notes(&self, rel: &str, new_name: &str, update_links: bool) -> AppResult<String> {
         let to = self.rename_target(rel, new_name)?;
         self.relocate(&normalize_rel(rel), &to, update_links)
     }
 
-    pub fn move_to(&self, rel: &str, new_parent_rel: &str, update_links: bool) -> AppResult<String> {
+    /// [`Self::rename_notes`] for a move into another folder.
+    pub fn move_notes(&self, rel: &str, new_parent_rel: &str, update_links: bool) -> AppResult<String> {
         let to = self.move_target(rel, new_parent_rel)?;
         self.relocate(&normalize_rel(rel), &to, update_links)
     }
 
     /// Notes whose links moving `from` to `to` would change, with their new text.
     /// Paths are where those notes live after the move.
-    fn plan_link_updates(&self, from: &str, to: &str) -> AppResult<Vec<(String, String, usize)>> {
+    fn plan_link_updates(&self, from: &str, to: &str) -> AppResult<Vec<LinkUpdate>> {
         let mv = Move { from, to };
         let name_unique = is_note(from) && self.index.name_count(&title_of(from))? == 1;
         let moved = self.index.notes_under(from)?;
@@ -663,8 +874,8 @@ impl Vault {
                 rewrite_links(&content, &src, &mv, name_unique)
             };
             if count > 0 {
-                let after = if moved.contains(&src) { format!("{to}{}", &src[from.len()..]) } else { src };
-                plan.push((after, text, count));
+                let path = if moved.contains(&src) { format!("{to}{}", &src[from.len()..]) } else { src.clone() };
+                plan.push(LinkUpdate { before_path: src, path, before: content, text, count });
             }
         }
         Ok(plan)
@@ -675,34 +886,159 @@ impl Vault {
         Ok(self
             .plan_link_updates(&normalize_rel(from), &normalize_rel(to))?
             .into_iter()
-            .map(|(path, _, count)| LinkChange { title: title_of(&path), path, count })
+            .map(|u| LinkChange { title: title_of(&u.path), path: u.path, count: u.count })
             .collect())
     }
 
     /// Renames/moves `from` to `to` and, when asked, rewrites links that point at it (FR-LNK-05).
+    ///
+    /// All or nothing (P9): every note whose links change is checked before anything moves,
+    /// and if a step still fails the move and the links already rewritten are put back.
+    /// Only if putting back fails too does the error list the notes left to fix by hand.
+    ///
+    /// Under [`drive::retry_released`] it starts over while a file it needs is held. Once the
+    /// file has moved it can't, so a note that gets held only after that is waited for on the
+    /// spot.
     fn relocate(&self, from: &str, to: &str, update_links: bool) -> AppResult<String> {
         if from == to {
             return Ok(to.to_string());
         }
         let plan = if update_links { self.plan_link_updates(from, to)? } else { Vec::new() };
+        self.check_plan(&plan)?;
         let (from_abs, to_abs) = (self.abs(from)?, self.abs(to)?);
-        drive::retry_locked(|| fs::rename(&from_abs, &to_abs))?;
-        self.remember_move(from, to);
-        self.after_move(from, to)?;
-        for (path, text, _) in plan {
-            self.write_tracked(&path, &text)?;
+        if !rename_to_free(&from_abs, &to_abs, name_key(from) == name_key(to))? {
+            return Err(AppError::AlreadyExists(to.to_string()));
         }
-        if update_links {
-            // Canvas cards follow the note too; a board that can't be read is left as it is.
-            let _ = crate::canvas::retarget(self, from, to);
+        drive::wait_in_place(|| self.finish_relocate(from, to, &plan))
+    }
+
+    /// The rest of [`Self::relocate`], once the file or folder itself has moved.
+    fn finish_relocate(&self, from: &str, to: &str, plan: &[LinkUpdate]) -> AppResult<String> {
+        let moved_before = self.moved_away().clone();
+        self.remember_move(from, to);
+        let mut history = None;
+        if let Err(e) = self.after_move(from, to, &mut history) {
+            return Err(self.undo_relocate(from, to, moved_before, history.as_ref(), plan, None, e));
+        }
+        for (i, u) in plan.iter().enumerate() {
+            if let Err(e) = self.write_tracked(&u.path, &u.text, &u.before) {
+                return Err(self.undo_relocate(from, to, moved_before, history.as_ref(), plan, Some(i), e));
+            }
         }
         Ok(to.to_string())
     }
 
+    /// Every note a rename/move would rewrite is still there, can be written and is not held
+    /// by another program.
+    fn check_plan(&self, plan: &[LinkUpdate]) -> AppResult<()> {
+        for u in plan {
+            let p = self.abs(&u.before_path)?;
+            let meta = fs::metadata(&p)?;
+            if meta.permissions().readonly() {
+                return Err(relocate_error(format!(
+                    "'{}' 노트가 읽기 전용이라 링크를 고칠 수 없어 이름을 바꾸지 않았습니다",
+                    u.before_path
+                )));
+            }
+            drive::retry_locked(|| drive::check_free(&p)).map_err(|e| {
+                relocate_error(format!(
+                    "'{}' 노트를 다른 프로그램이 쓰고 있어 링크를 고칠 수 없어 이름을 바꾸지 않았습니다({e})",
+                    u.before_path
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Puts a failed rename/move back: the file or folder first, then the links already
+    /// rewritten. `failed` is the plan entry that failed (the ones before it were written; its
+    /// own text may have been too, if only its records failed); `None` when no link was
+    /// written yet. `history` is what the move took along in the history, `None` when that
+    /// failed. Returns the error to show, naming what is left if putting back fails too.
+    #[allow(clippy::too_many_arguments)]
+    fn undo_relocate(
+        &self,
+        from: &str,
+        to: &str,
+        moved_before: HashMap<String, String>,
+        history: Option<&MovedHistory>,
+        plan: &[LinkUpdate],
+        failed: Option<usize>,
+        cause: AppError,
+    ) -> AppError {
+        let (done, left) = plan.split_at(failed.unwrap_or(0));
+        let why = match failed {
+            Some(i) => format!("'{}' 노트의 링크를 고치지 못했습니다({cause})", plan[i].path),
+            None => format!("이름 바꾼 기록을 옮기지 못했습니다({cause})"),
+        };
+        let back = self.abs(to).and_then(|t| Ok((t, self.abs(from)?))).and_then(|(t, f)| {
+            // Something another program made at the old name meanwhile must stay.
+            if !rename_to_free(&t, &f, name_key(from) == name_key(to))? {
+                return Err(AppError::AlreadyExists(from.to_string()));
+            }
+            Ok(())
+        });
+        if let Err(e) = back {
+            // The move stays, so the links already rewritten are right; the rest are not.
+            let rest: Vec<&str> = left.iter().map(|u| u.path.as_str()).collect();
+            let rest = if rest.is_empty() {
+                String::new()
+            } else {
+                format!(" 링크를 직접 고칠 노트: {}", rest.join(", "))
+            };
+            return relocate_error(format!("'{to}'(으)로 옮겼지만 {why}. 되돌리지도 못했습니다({e}).{rest}"));
+        }
+        self.undo_after_move(from, to, history);
+        *self.moved_away() = moved_before;
+        let half_done = left.first().filter(|u| {
+            let on_disk = self.abs(&u.before_path).ok().and_then(|p| disk_hash(&p).ok().flatten());
+            failed.is_some() && on_disk == Some(content_hash(&u.text))
+        });
+        let mut not_restored = Vec::new();
+        for u in done.iter().chain(half_done).rev() {
+            if self.restore_text(&u.before_path, &u.text, &u.before).is_err() {
+                not_restored.push(u.before_path.as_str());
+            }
+        }
+        if not_restored.is_empty() {
+            relocate_error(format!("{why}. 이름 변경을 되돌렸습니다"))
+        } else {
+            relocate_error(format!(
+                "{why}. 이름 변경을 되돌렸지만 다음 노트의 링크는 되돌리지 못했습니다: {}",
+                not_restored.join(", ")
+            ))
+        }
+    }
+
+    /// Writes `before` back over `rel` if it still holds `written` (what the app wrote).
+    /// A note changed or deleted since is left as it is, and an error comes back.
+    /// Only the file decides success: its history and index may be what failed to begin with.
+    fn restore_text(&self, rel: &str, written: &str, before: &str) -> AppResult<()> {
+        if !self.replace_note(rel, before, Expect::Exactly(&content_hash(written)))? {
+            return Err(relocate_error(format!("'{rel}' 노트가 그사이 바뀌었거나 지워졌습니다")));
+        }
+        self.known().insert(rel.to_string(), content_hash(before));
+        let _ = self.history.record(rel, before, Origin::App, true);
+        let _ = self.index.upsert_file(&self.root, rel);
+        Ok(())
+    }
+
     /// Writes a note on the app's behalf (not from the editor) and keeps history,
     /// index and known hashes in step.
-    pub(crate) fn write_tracked(&self, rel: &str, content: &str) -> AppResult<()> {
-        self.write_note(rel, content)?;
+    ///
+    /// `before` is the text `content` was made from. Like an editor save
+    /// ([`Self::save_note_from`]) it never writes over a change it didn't see: if the file
+    /// no longer holds `before` or is gone, nothing is written and an error comes back (P10).
+    pub(crate) fn write_tracked(&self, rel: &str, content: &str, before: &str) -> AppResult<()> {
+        let base = content_hash(before);
+        // Changed outside since the app last saw it, and the watcher hasn't recorded it yet:
+        // keep that text as a version before it is rewritten (identical text is skipped).
+        if self.known().get(rel) != Some(&base) {
+            self.history.record(rel, before, Origin::External, false)?;
+        }
+        if !self.replace_note(rel, content, Expect::Exactly(&base))? {
+            return Err(relocate_error("다른 프로그램이 방금 고치거나 지웠습니다".into()));
+        }
         self.known().insert(rel.to_string(), content_hash(content));
         self.history.record(rel, content, Origin::App, true)?;
         self.index.upsert_file(&self.root, rel)
@@ -738,6 +1074,67 @@ impl Vault {
         self.forget_moved_into(&rel);
         self.index.remove(&rel)
     }
+}
+
+fn relocate_error(msg: String) -> AppError {
+    AppError::Io(std::io::Error::other(msg))
+}
+
+/// Renames `from` to `to` unless something is there, which a plain rename would replace.
+/// Looked at again before every try: another program can make a file there while the app waits
+/// for a lock. `same` is for a case-only rename, which sees itself at the new name. Returns
+/// false, with nothing moved, when the name is taken.
+fn rename_to_free(from: &Path, to: &Path, same: bool) -> std::io::Result<bool> {
+    drive::retry_locked(|| {
+        if !same && to.try_exists()? {
+            return Ok(false);
+        }
+        fs::rename(from, to).map(|()| true)
+    })
+}
+
+/// Hash of the file at `p` as [`content_hash`] gives it, or `None` when there is no file.
+fn disk_hash(p: &Path) -> std::io::Result<Option<String>> {
+    if !p.is_file() {
+        return Ok(None);
+    }
+    Ok(Some(blake3::hash(&fs::read(p)?).to_hex().to_string()))
+}
+
+/// A temp file name for writing `name` that no other save uses: hidden (dot first), ending
+/// in `.notevine-tmp`, with this process's id and a random part.
+pub(crate) fn temp_name(name: &str) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    // Each RandomState is seeded randomly by the standard library; the counter and the clock
+    // make two names in the same process differ even so.
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(SEQ.fetch_add(1, Ordering::Relaxed));
+    h.write_u128(std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    format!(".{name}.{}-{:016x}.notevine-tmp", std::process::id(), h.finish())
+}
+
+/// Replaces the file at `path` with `bytes` through a flushed temp file and a rename, so a
+/// crash leaves the old or the new file, never a cut one. For app files outside the notes.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(temp_name(&name));
+    let written = drive::wait_together(|| {
+        drive::retry_locked(|| write_synced(&tmp, bytes)).and_then(|()| drive::retry_locked(|| fs::rename(&tmp, path)))
+    });
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// Writes `bytes` to `path` and flushes them to the disk before returning.
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = fs::File::create(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()
 }
 
 /// The file tree of the folder at `root`. Needs no open vault, so a big folder can be read
@@ -852,6 +1249,37 @@ mod tests {
         assert_eq!(v.read_note("일지/오늘.md").unwrap(), "바뀜");
         let left: Vec<_> = fs::read_dir(dir.path().join("일지")).unwrap().collect();
         assert_eq!(left.len(), 1);
+    }
+
+    #[test]
+    fn a_leftover_temp_entry_does_not_block_saving() {
+        // Another process (the MCP server) or an earlier crash may have left something at
+        // the temp name: each save takes its own temp file (P14).
+        let (dir, v) = vault();
+        fs::create_dir(dir.path().join(".a.md.notevine-tmp")).unwrap();
+        v.save_note("a.md", "x", false).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("a.md")).unwrap(), "x");
+        let left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".notevine-tmp") && n != ".a.md.notevine-tmp")
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn an_outside_edit_while_saving_is_kept() {
+        // Another program writes the note after the conflict check but before the new text
+        // is put in place: its text stays and the editor's goes to a conflict copy (P14).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "처음").unwrap();
+        v.read_note("a.md").unwrap();
+        let file = dir.path().join("a.md");
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || fs::write(file, "밖에서 고침").unwrap()));
+        let out = v.save_note("a.md", "내 글", false).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("a.md")).unwrap(), "밖에서 고침");
+        let copy = out.conflict.expect("conflict copy");
+        assert_eq!(fs::read_to_string(dir.path().join(&copy)).unwrap(), "내 글");
     }
 
     #[test]
@@ -1145,6 +1573,153 @@ mod tests {
         assert_eq!(v.backlinks("30 조사자료/회의록 1027.md").unwrap().len(), 2);
     }
 
+    fn set_readonly(p: &Path, on: bool) {
+        let mut perm = fs::metadata(p).unwrap().permissions();
+        perm.set_readonly(on);
+        fs::set_permissions(p, perm).unwrap();
+    }
+
+    #[test]
+    fn a_rename_whose_links_cannot_all_be_fixed_does_not_start() {
+        // A note that links to it can't be written: nothing moves and no link changes (P9).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 비").unwrap();
+        v.create_note("", Some("d"), "[[a]] 디").unwrap();
+        set_readonly(&dir.path().join("d.md"), true);
+        let r = v.rename("a.md", "c", true);
+        set_readonly(&dir.path().join("d.md"), false);
+        assert!(r.is_err());
+        assert!(dir.path().join("a.md").is_file());
+        assert!(!dir.path().join("c.md").exists());
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "[[a]] 비");
+        assert_eq!(fs::read_to_string(dir.path().join("d.md")).unwrap(), "[[a]] 디");
+        assert!(v.index().has("a.md").unwrap());
+    }
+
+    #[test]
+    fn a_rename_that_fails_halfway_is_undone() {
+        // The second link fix fails after the first was written: the rename and the first
+        // fix are undone, so no note is left with half its links changed (P9).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 비").unwrap();
+        v.create_note("", Some("d"), "[[a]] 디").unwrap();
+        let d = dir.path().join("d.md");
+        let d2 = d.clone();
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || set_readonly(&d2, true)));
+        let r = v.rename("a.md", "c", true);
+        set_readonly(&d, false);
+        let msg = r.unwrap_err().to_string();
+        assert!(msg.contains("d.md"), "{msg}");
+        assert!(dir.path().join("a.md").is_file());
+        assert!(!dir.path().join("c.md").exists());
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "[[a]] 비");
+        assert_eq!(fs::read_to_string(&d).unwrap(), "[[a]] 디");
+        assert!(v.index().has("a.md").unwrap());
+        assert!(!v.index().has("c.md").unwrap());
+        assert_eq!(v.history().list("a.md").unwrap().len(), 1);
+        assert_eq!(v.backlinks("a.md").unwrap().len(), 2);
+        // Once the problem is gone the rename goes through.
+        assert_eq!(v.rename("a.md", "c", true).unwrap(), "c.md");
+        assert_eq!(fs::read_to_string(&d).unwrap(), "[[c]] 디");
+    }
+
+    #[test]
+    fn a_link_fix_never_writes_over_an_outside_edit_made_meanwhile() {
+        // Another program edits a linking note while the rename rewrites it: its edit stays
+        // and the rename is undone rather than half done (P10).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 원래").unwrap();
+        let b = dir.path().join("b.md");
+        let b2 = b.clone();
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || fs::write(b2, "[[a]] 밖에서 고침").unwrap()));
+        let r = v.rename("a.md", "c", true);
+        assert_eq!(fs::read_to_string(&b).unwrap(), "[[a]] 밖에서 고침");
+        assert!(r.is_err());
+        assert!(dir.path().join("a.md").is_file());
+    }
+
+    #[test]
+    fn a_link_fix_keeps_an_unseen_outside_edit_in_history() {
+        // The note was changed outside before the rename and the app hadn't recorded it yet:
+        // that text is kept as a version before its links are rewritten (P10).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 원래").unwrap();
+        fs::write(dir.path().join("b.md"), "[[a]] 밖에서 고침").unwrap();
+        v.rename("a.md", "c", true).unwrap();
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "[[c]] 밖에서 고침");
+        let versions = v.history().list("b.md").unwrap();
+        assert_eq!(versions.len(), 3, "created, outside edit, link fix");
+        assert_eq!(versions[1].origin, Origin::External);
+    }
+
+    /// Makes recording a version of `path` fail, as a broken or full disk would.
+    fn break_history_of(dir: &Path, path: &str) {
+        let db = rusqlite::Connection::open(dir.join(APP_DIR).join("history.db")).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER broken BEFORE INSERT ON versions WHEN NEW.path = '{path}'
+             BEGIN SELECT RAISE(ABORT, 'broken'); END;"
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn an_undone_rename_also_restores_the_note_whose_record_failed() {
+        // The note's text was written and only its history record failed: undoing the rename
+        // has to put that note back too, or its link points at a name that is gone (P9).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 비").unwrap();
+        break_history_of(dir.path(), "b.md");
+        let msg = v.rename("a.md", "c", true).unwrap_err().to_string();
+        assert!(dir.path().join("a.md").is_file());
+        assert_eq!(fs::read_to_string(dir.path().join("b.md")).unwrap(), "[[a]] 비");
+        assert!(msg.ends_with("이름 변경을 되돌렸습니다"), "{msg}");
+        assert_eq!(v.backlinks("a.md").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_folder_move_that_fails_halfway_puts_its_own_notes_back() {
+        let (dir, v) = vault();
+        v.create_folder("", "f").unwrap();
+        v.create_folder("", "g").unwrap();
+        v.create_note("", Some("y"), "").unwrap();
+        v.create_note("f", Some("a"), "[y](../y.md)").unwrap();
+        v.create_note("", Some("z"), "[a](f/a.md)").unwrap();
+        let z = dir.path().join("z.md");
+        let z2 = z.clone();
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || set_readonly(&z2, true)));
+        let r = v.move_to("f", "g", true);
+        set_readonly(&z, false);
+        assert!(r.is_err());
+        assert!(!dir.path().join("g/f").exists());
+        assert_eq!(fs::read_to_string(dir.path().join("f/a.md")).unwrap(), "[y](../y.md)");
+        assert_eq!(fs::read_to_string(&z).unwrap(), "[a](f/a.md)");
+        assert_eq!(v.backlinks("f/a.md").unwrap().len(), 1);
+        assert_eq!(v.backlinks("y.md").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn undoing_a_rename_never_replaces_a_file_made_at_the_old_name() {
+        // Another program makes a file at the old name while the links are rewritten: the
+        // rename can't be undone over it, and the error says which links are left (P9).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 비").unwrap();
+        let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || {
+            fs::write(a, "새로 만든 글").unwrap();
+            fs::write(b, "[[a]] 밖에서 고침").unwrap();
+        }));
+        let msg = v.rename("a.md", "c", true).unwrap_err().to_string();
+        assert_eq!(fs::read_to_string(dir.path().join("a.md")).unwrap(), "새로 만든 글");
+        assert_eq!(fs::read_to_string(dir.path().join("c.md")).unwrap(), "본문");
+        assert!(msg.contains("링크를 직접 고칠 노트: b.md"), "{msg}");
+    }
+
     #[test]
     fn moving_a_note_rebases_its_own_relative_links() {
         let (dir, v) = vault();
@@ -1288,5 +1863,378 @@ mod tests {
         assert!(v.is_online_only("a.md"));
         assert!(!v.on_external_change("a.md").unwrap());
         assert!(v.history().list("a.md").unwrap().is_empty());
+    }
+
+    /// Waits until `ready` says so (at most 5 s), as another program watching the folder would.
+    fn wait_until(ready: impl Fn() -> bool) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ready() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// Holds `file` so it can be read and written but not renamed or replaced, as a sync app
+    /// does; `meanwhile` runs while the app is waiting to try again, then the file is let go.
+    #[cfg(windows)]
+    fn held_while(file: &Path, meanwhile: impl FnOnce() + Send + 'static) -> std::thread::JoinHandle<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = fs::OpenOptions::new().read(true).share_mode(3).open(file).unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            meanwhile();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_outside_edit_while_a_save_waits_for_a_lock_is_kept() {
+        // The check passes, the file is held, and it changes before the next try (P14).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "원래").unwrap();
+        let a = dir.path().join("a.md");
+        let (a2, held) = (a.clone(), std::sync::Arc::new(Mutex::new(None)));
+        let held2 = held.clone();
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || {
+            let a3 = a2.clone();
+            *held2.lock().unwrap() = Some(held_while(&a2, move || fs::write(a3, "밖에서 고침").unwrap()));
+        }));
+        let out = v.save_note("a.md", "편집기 글", true).unwrap();
+        held.lock().unwrap().take().unwrap().join().unwrap();
+        assert_eq!(fs::read_to_string(&a).unwrap(), "밖에서 고침");
+        let copy = out.conflict.expect("goes to a conflict copy");
+        assert_eq!(fs::read_to_string(dir.path().join(copy)).unwrap(), "편집기 글");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_save_waits_until_the_note_can_be_read_to_check_it() {
+        // Held without even reading allowed: the check itself has to wait, not fail the save.
+        use std::os::windows::fs::OpenOptionsExt;
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "원래").unwrap();
+        let a = dir.path().join("a.md");
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&a).unwrap();
+        let free = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(held);
+        });
+        let out = v.save_note("a.md", "편집기 글", true);
+        free.join().unwrap();
+        assert!(out.unwrap().conflict.is_none());
+        assert_eq!(fs::read_to_string(&a).unwrap(), "편집기 글");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn undoing_a_rename_checks_the_old_name_again_at_every_try() {
+        // The old name is free at first; another program takes it while the undo waits (P9).
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 비").unwrap();
+        let (a, b, c) = (dir.path().join("a.md"), dir.path().join("b.md"), dir.path().join("c.md"));
+        let held = std::sync::Arc::new(Mutex::new(None));
+        let (a2, c2, held2) = (a.clone(), c.clone(), held.clone());
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || {
+            fs::write(b, "[[a]] 밖에서 고침").unwrap(); // makes the link fix fail
+            *held2.lock().unwrap() = Some(held_while(&c2, move || fs::write(a2, "새로 만든 글").unwrap()));
+        }));
+        let msg = v.rename("a.md", "c", true).unwrap_err().to_string();
+        held.lock().unwrap().take().unwrap().join().unwrap();
+        assert_eq!(fs::read_to_string(&a).unwrap(), "새로 만든 글");
+        assert_eq!(fs::read_to_string(&c).unwrap(), "본문");
+        assert!(msg.contains("되돌리지도 못했습니다"), "{msg}");
+        assert_eq!(v.history().list("c.md").unwrap().len(), 1, "its history stays with it");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_rename_never_replaces_a_file_made_at_the_new_name_while_it_waits() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        let (a, c) = (dir.path().join("a.md"), dir.path().join("c.md"));
+        let c2 = c.clone();
+        let held = held_while(&a, move || fs::write(c2, "밖에서 만든 글").unwrap());
+        let r = v.rename("a.md", "c", true);
+        held.join().unwrap();
+        assert!(matches!(r, Err(AppError::AlreadyExists(_))), "{r:?}");
+        assert_eq!(fs::read_to_string(&c).unwrap(), "밖에서 만든 글");
+        assert_eq!(fs::read_to_string(&a).unwrap(), "본문");
+        assert_eq!(v.history().list("a.md").unwrap().len(), 1);
+    }
+
+    /// Plays another program taking the very name the app is about to write in `dir`.
+    /// Returns where that name ends up.
+    fn take_the_name_being_written(dir: &Path, v: &Vault) -> std::sync::Arc<Mutex<PathBuf>> {
+        let taken = std::sync::Arc::new(Mutex::new(PathBuf::new()));
+        let (dir, taken2) = (dir.to_path_buf(), taken.clone());
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || {
+            let tmp = fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .find(|n| n.ends_with(".notevine-tmp"))
+                .unwrap();
+            // ".<name>.<pid>-<random>.notevine-tmp"
+            let name = tmp[1..].trim_end_matches(".notevine-tmp").rsplit_once('.').unwrap().0;
+            let path = dir.join(name);
+            fs::write(&path, "밖에서 만든 글").unwrap();
+            *taken2.lock().unwrap() = path;
+        }));
+        taken
+    }
+
+    #[test]
+    fn a_conflict_copy_never_replaces_a_file_made_at_its_name() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "원래").unwrap();
+        fs::write(dir.path().join("a.md"), "밖에서 고침").unwrap();
+        let taken = take_the_name_being_written(dir.path(), &v);
+        let copy = v.save_note("a.md", "편집기 글", true).unwrap().conflict.unwrap();
+        let taken = taken.lock().unwrap().clone();
+        assert!(taken.to_string_lossy().contains("충돌"), "{taken:?}");
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "밖에서 만든 글");
+        assert_eq!(fs::read_to_string(dir.path().join(&copy)).unwrap(), "편집기 글");
+        assert_eq!(v.history().list(&copy).unwrap().len(), 1);
+        assert!(v.index().has(&copy).unwrap());
+    }
+
+    #[test]
+    fn a_board_conflict_copy_never_replaces_a_file_made_at_its_name() {
+        let (dir, v) = vault();
+        v.save_text("계획.canvas", "{}").unwrap();
+        v.rename("계획.canvas", "일정", true).unwrap();
+        let taken = take_the_name_being_written(dir.path(), &v);
+        let saved = v.save_board("계획.canvas", "{\"nodes\":[]}").unwrap();
+        let taken = taken.lock().unwrap().clone();
+        assert!(saved.conflict);
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "밖에서 만든 글");
+        assert_eq!(fs::read_to_string(dir.path().join(&saved.path)).unwrap(), "{\"nodes\":[]}");
+    }
+
+    #[test]
+    fn a_new_note_never_replaces_a_file_made_at_its_name() {
+        let (dir, v) = vault();
+        take_the_name_being_written(dir.path(), &v);
+        assert!(matches!(v.create_note("", Some("a"), "앱"), Err(AppError::AlreadyExists(_))));
+        assert_eq!(fs::read_to_string(dir.path().join("a.md")).unwrap(), "밖에서 만든 글");
+        take_the_name_being_written(dir.path(), &v);
+        assert_eq!(v.create_note("", None, "앱").unwrap(), "제목 없음 1.md");
+        assert_eq!(fs::read_to_string(dir.path().join("제목 없음.md")).unwrap(), "밖에서 만든 글");
+    }
+
+    #[test]
+    fn a_link_fix_never_brings_back_a_note_deleted_outside() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 비").unwrap();
+        let b = dir.path().join("b.md");
+        let b2 = b.clone();
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || fs::remove_file(b2).unwrap()));
+        let r = v.rename("a.md", "c", true);
+        assert!(!b.exists(), "the deleted note must stay deleted");
+        let msg = r.unwrap_err().to_string();
+        assert!(msg.contains("b.md"), "{msg}");
+        assert!(dir.path().join("a.md").is_file());
+        assert!(!dir.path().join("c.md").exists());
+    }
+
+    #[test]
+    fn undoing_a_rename_never_brings_back_a_note_deleted_outside() {
+        // b's link is rewritten, then b is deleted while the app is stuck on d (read-only):
+        // the undo must not write b again.
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 비").unwrap();
+        v.create_note("", Some("d"), "[[a]] 디").unwrap();
+        let (b, d) = (dir.path().join("b.md"), dir.path().join("d.md"));
+        let (b2, d2) = (b.clone(), d.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || {
+            set_readonly(&d2, true);
+            let t = std::thread::spawn(move || {
+                wait_until(|| fs::read_to_string(&b2).is_ok_and(|s| s.contains("[[c]]")));
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                fs::remove_file(&b2).unwrap();
+            });
+            tx.send(t).unwrap();
+        }));
+        let r = v.rename("a.md", "c", true);
+        rx.recv().unwrap().join().unwrap();
+        set_readonly(&d, false);
+        assert!(!b.exists(), "the deleted note must stay deleted");
+        let msg = r.unwrap_err().to_string();
+        assert!(msg.contains("b.md"), "{msg}");
+        assert!(dir.path().join("a.md").is_file());
+        assert_eq!(fs::read_to_string(&d).unwrap(), "[[a]] 디");
+    }
+
+    #[test]
+    fn link_fixes_and_undo_do_not_remake_a_deleted_folder() {
+        let (dir, v) = vault();
+        assert!(v.write_tracked("f/b.md", "[[c]]", "[[a]]").is_err());
+        assert!(v.restore_text("f/b.md", "[[c]]", "[[a]]").is_err());
+        assert!(!dir.path().join("f").exists());
+    }
+
+    #[test]
+    fn an_editor_save_still_writes_a_note_deleted_outside() {
+        // Unlike link fixes: the text open in the editor would be lost otherwise.
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "원래").unwrap();
+        fs::remove_file(dir.path().join("a.md")).unwrap();
+        let out = v.save_note("a.md", "편집기 글", true).unwrap();
+        assert!(out.conflict.is_none());
+        assert_eq!(fs::read_to_string(dir.path().join("a.md")).unwrap(), "편집기 글");
+    }
+
+    /// Versions of `path`, newest first, as text.
+    fn texts(v: &Vault, path: &str) -> Vec<String> {
+        v.history().list(path).unwrap().iter().map(|m| v.history().content(m.id).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_rename_whose_history_could_not_move_leaves_the_other_notes_history() {
+        // A deleted note left history at the new name. Moving a's history there fails, so
+        // the undo has none to bring back: what is at the new name is the other note's.
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.history().record("c.md", "지운 노트", Origin::App, true).unwrap();
+        rusqlite::Connection::open(dir.path().join(APP_DIR).join("history.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER broken BEFORE UPDATE ON versions WHEN OLD.path = 'a.md'
+                 BEGIN SELECT RAISE(ABORT, 'broken'); END;",
+            )
+            .unwrap();
+        assert!(v.rename("a.md", "c", true).is_err());
+        assert!(dir.path().join("a.md").is_file());
+        assert_eq!(texts(&v, "a.md"), ["본문"]);
+        assert_eq!(texts(&v, "c.md"), ["지운 노트"]);
+        assert!(v.index().has("a.md").unwrap());
+    }
+
+    #[test]
+    fn undoing_a_rename_moves_back_only_the_history_it_moved() {
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "본문").unwrap();
+        v.create_note("", Some("b"), "[[a]] 비").unwrap();
+        v.history().record("c.md", "지운 노트", Origin::App, true).unwrap();
+        let b = dir.path().join("b.md");
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || fs::write(b, "[[a]] 밖에서 고침").unwrap()));
+        assert!(v.rename("a.md", "c", true).is_err());
+        assert!(dir.path().join("a.md").is_file());
+        assert_eq!(texts(&v, "a.md"), ["본문"]);
+        assert_eq!(texts(&v, "c.md"), ["지운 노트"]);
+    }
+
+    #[test]
+    fn undoing_a_folder_move_keeps_both_histories_apart() {
+        // The moved note's own link is rewritten first, which records a version at the new
+        // path. The undo takes that one back too, and leaves (and never rewrites) the
+        // history another note left there, even one still open for bundling.
+        let (dir, v) = vault();
+        v.create_folder("", "f").unwrap();
+        v.create_folder("", "g").unwrap();
+        v.create_note("", Some("y"), "").unwrap();
+        v.create_note("f", Some("a"), "[y](../y.md)").unwrap();
+        v.create_note("", Some("z"), "[a](f/a.md)").unwrap();
+        v.history().record("g/f/a.md", "지운 노트", Origin::App, false).unwrap();
+        v.history().record("g/f/b.md", "지운 노트 2", Origin::App, false).unwrap();
+        let z = dir.path().join("z.md");
+        let z2 = z.clone();
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || set_readonly(&z2, true)));
+        let r = v.move_to("f", "g", true);
+        set_readonly(&z, false);
+        assert!(r.is_err());
+        assert_eq!(texts(&v, "g/f/a.md"), ["지운 노트"]);
+        assert_eq!(texts(&v, "g/f/b.md"), ["지운 노트 2"]);
+        assert_eq!(texts(&v, "f/a.md"), ["[y](../y.md)", "[y](../../y.md)", "[y](../y.md)"]);
+        assert!(texts(&v, "f/b.md").is_empty());
+    }
+
+    /// One save, held for reading first and from 2.5 s on only for replacing: its waits are one
+    /// wait long in all.
+    #[cfg(windows)]
+    #[test]
+    fn the_waits_of_one_save_add_up_to_about_three_seconds() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (dir, v) = vault();
+        v.create_note("", Some("a"), "원래").unwrap();
+        let a = dir.path().join("a.md");
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let first = fs::OpenOptions::new().read(true).share_mode(0).open(&a).unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+            drop(first);
+            let second = fs::OpenOptions::new().read(true).share_mode(3).open(&a).unwrap();
+            let _ = rx.recv();
+            drop(second);
+        });
+        let start = std::time::Instant::now();
+        let out = v.save_note("a.md", "편집기 글", false);
+        let took = start.elapsed();
+        tx.send(()).unwrap();
+        holder.join().unwrap();
+        eprintln!("MEASURE vault save given up after {took:?}");
+        assert!(out.is_err());
+        // Two waits one after the other would take 6 s at least; the rest is disk and load.
+        assert!(took < std::time::Duration::from_millis(5900), "{took:?}");
+        assert!(took > std::time::Duration::from_millis(2900), "{took:?}");
+    }
+
+    /// Between two tries of a save the vault is free. Whatever happens then, the next try goes
+    /// by what the save started from.
+    #[cfg(windows)]
+    #[test]
+    fn the_next_try_of_a_save_checks_everything_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        // One try against a held a.md: it gives up with nothing changed.
+        let held_once = || {
+            let (dir, v) = vault();
+            v.create_note("", Some("a"), "원래").unwrap();
+            let a = dir.path().join("a.md");
+            let mut base = SaveBase::default();
+            let held = fs::OpenOptions::new().read(true).share_mode(0).open(&a).unwrap();
+            let mut tries = 0;
+            let _ = crate::drive::retry_released(|| {
+                tries += 1;
+                if tries > 1 {
+                    return Err(AppError::NoVault); // only the first try
+                }
+                v.save_note_since("a.md", "편집기 글", false, &mut base)
+            });
+            drop(held);
+            assert_eq!(fs::read_to_string(&a).unwrap(), "원래");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "no temp file is left");
+            (dir, v, a, base)
+        };
+
+        // Changed outside, and read by the app since: still a conflict.
+        let (dir, v, a, mut base) = held_once();
+        fs::write(&a, "밖에서 고침").unwrap();
+        v.read_note("a.md").unwrap();
+        let copy = v.save_note_since("a.md", "편집기 글", false, &mut base).unwrap().conflict.expect("conflict copy");
+        assert_eq!(fs::read_to_string(&a).unwrap(), "밖에서 고침");
+        assert_eq!(fs::read_to_string(dir.path().join(copy)).unwrap(), "편집기 글");
+
+        // Renamed: a copy beside the new place.
+        let (dir, v, a, mut base) = held_once();
+        v.rename("a.md", "c", true).unwrap();
+        let out = v.save_note_since("a.md", "편집기 글", false, &mut base).unwrap();
+        assert_eq!(out.moved.as_deref(), Some("c.md"));
+        assert!(!a.exists());
+        assert_eq!(fs::read_to_string(dir.path().join("c.md")).unwrap(), "원래");
+
+        // Another folder is open: nothing is written into it.
+        let (_dir, _v, _a, mut base) = held_once();
+        let (dir, other) = vault();
+        assert!(matches!(other.save_note_since("a.md", "편집기 글", false, &mut base), Err(AppError::NoVault)));
+        assert!(!dir.path().join("a.md").exists());
+
+        // Nothing happened: saved.
+        let (_dir, v, a, mut base) = held_once();
+        assert!(v.save_note_since("a.md", "편집기 글", false, &mut base).unwrap().conflict.is_none());
+        assert_eq!(fs::read_to_string(&a).unwrap(), "편집기 글");
     }
 }

@@ -10,9 +10,9 @@
 //!   lands in a version and closes the bundle, so the next edit starts a new one.
 
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 
 use crate::error::AppResult;
@@ -84,6 +84,14 @@ pub struct HistoryStats {
     pub oldest: Option<i64>,
 }
 
+/// What [`History::rename_path`] moved, for [`History::undo_rename`].
+pub struct MovedHistory {
+    /// The versions that moved.
+    ids: Vec<i64>,
+    /// The newest id at that time: a version with a higher one was recorded after the move.
+    last_id: i64,
+}
+
 pub struct History {
     conn: Connection,
 }
@@ -95,6 +103,10 @@ pub fn now_ms() -> i64 {
 impl History {
     pub fn open(file: &Path) -> AppResult<Self> {
         let conn = Connection::open(file)?;
+        // The app and the MCP server write this file at the same time: wait for the other
+        // writer like the search index does, instead of dropping the version (P7). rusqlite
+        // already defaults to 5 s; this keeps it so whatever the library's default becomes.
+        conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -183,12 +195,45 @@ impl History {
     }
 
     /// Moves history from a note or folder path to its new path (FR-HIS-07).
-    pub fn rename_path(&self, from: &str, to: &str) -> AppResult<()> {
-        self.conn.execute(
-            "UPDATE versions SET path = ?2 || substr(path, length(?1) + 1)
-             WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/'",
-            params![from, to],
+    ///
+    /// The new path may already have history, left by a note deleted there. It is closed, so
+    /// the next save of the moved note never goes into (and over) the other note's version.
+    pub fn rename_path(&self, from: &str, to: &str) -> AppResult<MovedHistory> {
+        // All or nothing, and the write lock comes first so another writer is waited for.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute(
+            "UPDATE versions SET sealed = 1
+             WHERE sealed = 0 AND (path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/')",
+            params![to],
         )?;
+        let ids = tx
+            .prepare(
+                "UPDATE versions SET path = ?2 || substr(path, length(?1) + 1)
+                 WHERE path = ?1 OR substr(path, 1, length(?1) + 1) = ?1 || '/' RETURNING id",
+            )?
+            .query_map(params![from, to], |r| r.get(0))?
+            .collect::<Result<Vec<i64>, _>>()?;
+        let last_id = tx.query_row("SELECT COALESCE(MAX(id), 0) FROM versions", [], |r| r.get(0))?;
+        tx.commit()?;
+        Ok(MovedHistory { ids, last_id })
+    }
+
+    /// Takes back `rename_path(from, to)`: the versions it moved and those recorded for the
+    /// note at `to` since. What was at `to` before belongs to another note and stays.
+    pub fn undo_rename(&self, from: &str, to: &str, moved: &MovedHistory) -> AppResult<()> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let back = |which: &str, id: i64| {
+            tx.prepare_cached(&format!(
+                "UPDATE versions SET path = ?1 || substr(path, length(?2) + 1)
+                 WHERE {which} AND (path = ?2 OR substr(path, 1, length(?2) + 1) = ?2 || '/')"
+            ))?
+            .execute(params![from, to, id])
+        };
+        for id in &moved.ids {
+            back("id = ?3", *id)?;
+        }
+        back("id > ?3", moved.last_id)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -352,6 +397,31 @@ mod tests {
     }
 
     #[test]
+    fn undo_rename_takes_back_what_moved_and_what_was_recorded_since() {
+        let (_d, h) = history();
+        h.record_at("g/a.md", "other", Origin::App, false, 0).unwrap();
+        h.record_at("f/a.md", "mine", Origin::App, true, 1).unwrap();
+        let moved = h.rename_path("f", "g").unwrap();
+        h.record_at("g/a.md", "mine 2", Origin::App, true, 2).unwrap();
+        h.record_at("z.md", "unrelated", Origin::App, true, 3).unwrap();
+        h.undo_rename("f", "g", &moved).unwrap();
+        let texts = |p: &str| -> Vec<String> { h.list(p).unwrap().iter().map(|v| h.content(v.id).unwrap()).collect() };
+        assert_eq!(texts("f/a.md"), ["mine 2", "mine"]);
+        assert_eq!(texts("g/a.md"), ["other"]);
+        assert_eq!(texts("z.md"), ["unrelated"]);
+    }
+
+    #[test]
+    fn a_moved_note_never_saves_into_a_version_another_note_left() {
+        let (_d, h) = history();
+        h.record_at("a.md", "mine", Origin::App, true, 0).unwrap();
+        h.record_at("c.md", "other", Origin::App, false, 1_000).unwrap(); // still open
+        h.rename_path("a.md", "c.md").unwrap();
+        assert!(matches!(h.record_at("c.md", "mine 2", Origin::App, false, 2_000).unwrap(), Recorded::Created(_)));
+        assert_eq!(h.list("c.md").unwrap().len(), 3);
+    }
+
+    #[test]
     fn notes_are_tracked_separately_and_content_roundtrips() {
         let (_d, h) = history();
         let text = "# 한글 제목\n\n본문 ".repeat(200);
@@ -397,5 +467,21 @@ mod tests {
         let s = h.stats().unwrap();
         assert_eq!((s.versions, s.notes), (4, 2));
         assert!(s.stored_bytes > 0);
+    }
+    #[test]
+    fn a_save_waits_while_another_process_writes_history() {
+        // The app and the MCP server write the same history.db. A version must not be
+        // dropped just because the other one held the write lock for a moment (P7).
+        let (dir, h) = history();
+        let other = Connection::open(dir.path().join("history.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        let recorded = h.record("a.md", "x", Origin::App, true);
+        release.join().unwrap();
+        assert!(recorded.is_ok(), "{recorded:?}");
+        assert_eq!(h.list("a.md").unwrap().len(), 1);
     }
 }
