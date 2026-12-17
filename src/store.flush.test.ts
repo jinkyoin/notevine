@@ -22,3 +22,22 @@ describe("flushing both editors", () => {
     expect(await useApp.getState().flushEditor(true)).toBe(true);
   });
 });
+
+describe("a question with two ways to go on", () => {
+  it("gives the choice, or null when it is closed or pushed aside", async () => {
+    const choose = () => useApp.getState().askChoice("a", "m", "ok", "other");
+    const first = choose();
+    useApp.getState().confirm!.resolve(true);
+    expect(await first).toBe("ok");
+    const second = choose();
+    useApp.getState().confirm!.alt!.choose();
+    expect(await second).toBe("alt");
+    const third = choose();
+    useApp.getState().confirm!.resolve(false);
+    expect(await third).toBeNull();
+    const fourth = choose();
+    void useApp.getState().ask("b", "m", "ok");
+    expect(await fourth).toBeNull();
+    expect(useApp.getState().confirm!.alt).toBeUndefined();
+  });
+});

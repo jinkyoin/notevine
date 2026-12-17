@@ -1,0 +1,68 @@
+// FR-EDT-12: a table copied from Excel, read from the clipboard's HTML into the rows of a ```sheet block.
+// Only text is taken. The HTML is parsed into a document of its own that is never shown: checked in headless
+// Edge 159, its scripts did not run and its images, styles, links, frames and media made no request.
+import { serializeSheet } from "./sheet";
+
+/** Excel names itself in its HTML. The Office namespaces are no proof: Word declares them, some Excel copies don't. */
+const EXCEL = 'meta[name="ProgId" i][content="Excel.Sheet" i]';
+
+/**
+ * The cells of a table copied from Excel, as shown there; null when it isn't one, or holds a single cell.
+ * Rows and columns at the end without any text are left out.
+ */
+export function excelRows(html: string): string[][] | null {
+  if (!/Excel\.Sheet/i.test(html)) return null;
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  if (!doc.querySelector(EXCEL)) return null;
+  const table = doc.querySelector("table");
+  if (!table) return null;
+  const rows = readTable(table);
+  // Something beside the table would be lost: not a range of cells, leave it to the normal paste.
+  table.remove();
+  if (doc.querySelector("table") || doc.body.textContent?.trim()) return null;
+
+  let height = 0;
+  let width = 0;
+  rows.forEach((row, r) =>
+    row.forEach((text, c) => {
+      if (text === "") return;
+      height = r + 1;
+      width = Math.max(width, c + 1);
+    }),
+  );
+  return height * width > 1 ? rows.slice(0, height).map((row) => row.slice(0, width)) : null;
+}
+
+/** A merged cell's text stands at its top left; the other cells it covers are empty. */
+function readTable(table: HTMLTableElement): string[][] {
+  const trs = [...table.rows];
+  const rows: string[][] = trs.map(() => []);
+  trs.forEach((tr, r) => {
+    let c = 0;
+    for (const td of tr.cells) {
+      while (rows[r][c] !== undefined) c++; // covered by a cell merged from above
+      const { colSpan, rowSpan } = td;
+      for (let y = r; y < Math.min(r + rowSpan, rows.length); y++) for (let x = c; x < c + colSpan; x++) rows[y][x] = "";
+      rows[r][c] = cellText(td);
+      c += colSpan;
+    }
+  });
+  // A short row with a merged cell reaching into it has holes.
+  return rows.map((row) => Array.from(row, (text) => text ?? ""));
+}
+
+/**
+ * The text of a cell on one line, as a sheet cell holds it: line breaks become spaces. White space in the
+ * source counts as in HTML (Excel wraps long text there); spaces typed in a row come as &nbsp; and are kept.
+ */
+function cellText(td: HTMLTableCellElement): string {
+  for (const br of td.querySelectorAll("br")) br.replaceWith(" ");
+  const text = (td.textContent ?? "").replace(/[ \t\r\n\f]+/g, " ").replace(/\u00a0/g, " ").trim();
+  // Text in Excel (a formula's cell holds its result): the sheet must not calculate it. Marked as Excel does.
+  return text.startsWith("=") ? `'${text}` : text;
+}
+
+/** The rows as a ```sheet block, without a line break at the end. */
+export function excelSheetBlock(rows: string[][]): string {
+  return "```sheet\n" + serializeSheet(rows) + "\n```";
+}

@@ -111,3 +111,12 @@ describe("formatNumber / displayCell", () => {
     expect(g[0].map(displayCell)).toEqual(["글", "1,200", "", "#나누기0"]);
   });
 });
+
+describe("a one-column sheet", () => {
+  it("never writes a row that reads as the end of its ``` block", () => {
+    const rows = [["머리"], ["```"], ["````"], ["``"], ["```js"]];
+    const text = serializeSheet(rows);
+    expect(text).toBe("머리\n| ``` |\n| ```` |\n``\n```js");
+    expect(parseSheet(text)).toEqual(rows);
+  });
+});

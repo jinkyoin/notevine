@@ -13,6 +13,7 @@ import { noteTitle } from "../lib/tree";
 import { frontmatterEnd, livePreview, livePreviewTheme } from "../editor/livePreview";
 import { frontmatterFold } from "../editor/frontmatterFold";
 import { flushSheetEdits, sheetBlock } from "../editor/sheetBlock";
+import { excelPaste } from "../editor/excelPaste";
 import { attachments, dropFilesOn, linkFor, TREE_DRAG_TYPE } from "../editor/attachments";
 import { noteHighlight } from "../editor/highlight";
 import { refreshLinks, wikiLinks } from "../editor/wikilinks";
@@ -407,6 +408,24 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
               colorSpans,
               frontmatterFold,
               sheetBlock,
+              excelPaste({
+                ask: async (rows, cols) => {
+                  const choice = await useApp
+                    .getState()
+                    .askChoice(
+                      tx("큰 표를 시트로 바꿀까요?"),
+                      tx("붙여 넣을 표가 {0}행 x {1}열입니다. 시트로 바꾸면 화면이 몇 초 멈출 수 있습니다.", rows, cols),
+                      tx("시트로 바꾸기"),
+                      tx("글자로 붙이기"),
+                    );
+                  return choice && (choice === "ok" ? "sheet" : "text");
+                },
+                allowed: () => {
+                  const s = useApp.getState();
+                  return !disposed && !readModeRef.current && !s.confirm && s.vault?.root === root;
+                },
+                refused: () => toast(tx("그사이 노트나 커서 위치가 바뀌어 표를 붙이지 않았습니다. 다시 붙여 넣으세요"), "error"),
+              }),
               wikiLinks({
                 path: () => path,
                 notes: () => useApp.getState().notes,
