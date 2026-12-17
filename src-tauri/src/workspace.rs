@@ -170,7 +170,8 @@ pub fn save_config(v: &Vault, config: &VaultConfig) -> AppResult<()> {
     if let serde_json::Value::Object(new) = serde_json::to_value(config)? {
         obj.extend(new);
     }
-    fs::write(path, serde_json::to_string_pretty(&serde_json::Value::Object(obj))?)?;
+    // A temp file then a rename: a crash mid-save never leaves an empty or cut config (P13).
+    crate::vault::write_atomic(&path, serde_json::to_string_pretty(&serde_json::Value::Object(obj))?.as_bytes())?;
     Ok(())
 }
 
@@ -801,6 +802,27 @@ mod tests {
         assert_eq!(out, "회의록|2026-10-28|09:05|2026-10-28 09:05|2026/10/28|2026-10-28|수|2026-10-28|{{x}}|{{y");
         let sunday = Local.with_ymd_and_hms(2026, 11, 1, 0, 0, 0).unwrap();
         assert_eq!(render_template("{{weekday}}", "", sunday), "일");
+    }
+
+    #[test]
+    fn config_is_replaced_whole_not_rewritten_in_place() {
+        // The new settings go to a temp file that then takes config.json's place, so a crash
+        // while saving leaves the old or the new file, never a cut one (P13). A hard link to
+        // the old file shows it: rewriting in place would change what the link sees too.
+        let (dir, v) = vault();
+        save_config(&v, &VaultConfig { theme: "dark".into(), ..VaultConfig::default() }).unwrap();
+        let cfg = dir.path().join(".app/config.json");
+        let old = dir.path().join("old-config.json");
+        fs::hard_link(&cfg, &old).unwrap();
+        save_config(&v, &VaultConfig { theme: "light".into(), ..VaultConfig::default() }).unwrap();
+        assert_eq!(load_config(&v).unwrap().theme, "light");
+        assert!(fs::read_to_string(&old).unwrap().contains("dark"));
+        let left: Vec<_> = fs::read_dir(dir.path().join(".app"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".notevine-tmp"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]

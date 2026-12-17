@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { EditorState } from "@codemirror/state";
 import { EditorView, keymap, drawSelection } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import { syntaxHighlighting } from "@codemirror/language";
@@ -24,7 +24,9 @@ import { koDate } from "../editor/koDate";
 import { toggleTask } from "../lib/renderNote";
 import { viewKey } from "../lib/vaultMemory";
 import { takeOutKept } from "../lib/keptNote";
-import { draftToOffer, dropDraft, extraDrafts, keepDraft, pruneDrafts, retryDraftMoves, type Draft } from "../lib/drafts";
+import { draftToOffer, dropDraft, dropExtraDraft, extraDrafts, keepBeside, keepDraft, pruneDrafts, retryDraftMoves, type Draft } from "../lib/drafts";
+import { saveConflictCopy } from "../lib/noteConflict";
+import { holdUnkept, registerOpenEditor } from "../lib/emergency";
 import { createSaver } from "../lib/noteSaver";
 import { switchGuard } from "../editor/switchGuard";
 import { installNoteZoom, onNoteZoom } from "../lib/noteZoom";
@@ -211,6 +213,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     let timer: number | undefined;
     let disposed = false;
     let docTimer: number | undefined;
+    let unregisterRescue = () => {};
     // The right pane leaves the shared hooks alone: they belong to the main editor.
     const { setDocText, setEditText, setEditorApi } = side
       ? { setDocText: () => {}, setEditText: () => {}, setEditorApi: () => {} }
@@ -249,12 +252,20 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
             : tx("다른 프로그램이 이 노트를 동시에 고쳤습니다. 내 변경은 \"{0}\"로 저장했습니다", conflict);
           toast(message, "error", { label: tx("열기"), run: () => openNote(conflict) });
           await refreshTree();
-          // After a move there is nothing at `path` to read back.
-          if (!moved && !disposed && !saver.dirty) await reload();
+          // After a move there is nothing at `path` to read back. With newer text on its way (typed,
+          // or in a save waiting behind this one) the note is not read: that save has to meet the
+          // conflict too, not overwrite the other program's text, and the editor keeps the newest text.
+          if (!moved && !disposed && !saver.dirty && !saver.queued) await reload();
         }
         useApp.getState().noteSaved();
       },
-      keep: keepAside,
+      keep: (text, gen) => {
+        const r = keepAside(text, gen);
+        // The editor is gone and app data refused its text: held in memory, to copy from the notice
+        // (UnkeptNotice), and a quit asks first.
+        if (r === "failed" && disposed) holdUnkept({ root, path, text });
+        return r;
+      },
       drop: (gen) => dropDraft(root, path, gen),
       state: setSaveState,
       failed: (e) => toast(tx("저장하지 못했습니다: {0}", errorMessage(e)), "error"),
@@ -269,15 +280,77 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       return saver.save(force);
     };
 
-    /** Replaces the editor text with the file on disk without treating it as an edit. */
+    /** The note was deleted: closing must not write it (see `gone` below). */
+    let noLastSave = false;
     let applyingExternal = false;
-    const reload = async () => {
-      const text = await api.readNote(path);
-      if (!view || disposed || text === view.state.doc.toString()) return;
-      const head = Math.min(view.state.selection.main.head, text.length);
+    /** Edits by the user (not reloads), counted so a reload sees typing during its read (P4). */
+    let userEdits = 0;
+    /**
+     * Puts the disk text in without treating it as an edit. It stays in the undo history,
+     * apart from the typing around it, so Ctrl+Z brings back the text before it.
+     */
+    const showDisk = (text: string) => {
+      if (!view) return;
       applyingExternal = true;
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: head } });
-      applyingExternal = false;
+      try {
+        // `filter: false`: past switchGuard, also while the note folder switches. Kept out, the editor
+        // would hold the old text and the save waiting for this reload write it over the disk text.
+        view.dispatch({
+          changes: minimalChange(view.state.doc.toString(), text),
+          annotations: isolateHistory.of("full"),
+          filter: false,
+        });
+      } finally {
+        applyingExternal = false;
+      }
+    };
+    /** Replaces the editor text with the file on disk. */
+    const reload = async () => {
+      const edits = userEdits;
+      // From the read on, the backend counts the disk text as the note's own: a save before this
+      // reload is settled would overwrite the other program's change without a conflict. Saves
+      // asked meanwhile (autosave, Ctrl+S, switching notes, closing) wait, and run once it is.
+      const release = saver.hold();
+      let how: "write" | "clean" | "failed" = "write";
+      try {
+        const text = await api.readNote(path);
+        if (!view) return;
+        // Also once the editor is closed: its last save is among those waiting.
+        const mine = view.state.doc.toString();
+        if (text === mine) return;
+        if (userEdits === edits && !saver.dirty) {
+          if (!disposed) showDisk(text);
+          else how = "clean"; // nothing typed: a waiting Ctrl+S must not write the old text back
+          return;
+        }
+        // Typed while the note was read: a conflict. The disk text stays, mine goes to a copy
+        // beside the note (NFR-REL-02). An open editor shows the disk text (Ctrl+Z brings mine
+        // back) and its waiting save writes that; a closed one's save is dropped.
+        if (!disposed) showDisk(text);
+        else how = "clean";
+        try {
+          const copy = await saveConflictCopy(path, mine, (dir, name, t) => api.createNote(dir, name, t));
+          const { refreshTree, openNote } = useApp.getState();
+          toast(tx("다른 프로그램이 이 노트를 동시에 고쳤습니다. 내 변경은 \"{0}\"로 저장했습니다", copy), "error", {
+            label: tx("열기"),
+            run: () => openNote(copy),
+          });
+          await refreshTree();
+        } catch (e) {
+          // Not lost: kept aside and offered when the note opens again; Ctrl+Z also brings it back.
+          // Beside any draft the note has: that one is another version, not to be replaced.
+          if (keepBeside(root, path, mine) === "failed") {
+            // Nowhere on disk or in app data: held in memory, to take out again from the notice
+            // (UnkeptNotice) and asked about on quit. Never written over the other program's text:
+            // the closed editor's last save reports failure instead.
+            holdUnkept({ root, path, text: mine });
+            if (disposed) how = "failed";
+          }
+          toast(tx("다른 프로그램이 이 노트를 동시에 고쳤지만 내 변경을 따로 저장하지 못했습니다: {0}", errorMessage(e)), "error");
+        }
+      } finally {
+        release(how);
+      }
     };
 
     // Link styles depend on which notes exist.
@@ -292,7 +365,13 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         // A cell being typed in is not "dirty" until written: write it first, so it counts as an unsaved edit.
         if (view) flushSheetEdits(view);
         if (saver.dirty) return;
-        reload().catch((e) => toast(tx("노트를 다시 읽지 못했습니다: {0}", errorMessage(e)), "error"));
+        // A write on its way goes first: read before it lands, the disk text would count as the
+        // note's own and the write would then overwrite it. (A write that meets the change reports
+        // a conflict and reloads by itself, also one asked while this waited.)
+        void saver
+          .save()
+          .then(() => (disposed || saver.pending() ? undefined : reload()))
+          .catch((e) => toast(tx("노트를 다시 읽지 못했습니다: {0}", errorMessage(e)), "error"));
       }
     });
 
@@ -396,6 +475,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
                 window.clearTimeout(docTimer);
                 docTimer = window.setTimeout(publishText, DOC_TEXT_DELAY_MS);
                 if (applyingExternal) return;
+                userEdits++;
                 saver.edited();
                 setSaveState("dirty");
                 window.clearTimeout(timer);
@@ -405,6 +485,12 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           }),
         });
         viewRef.current = view;
+        // If this editor's area fails to render, its unsaved text is kept aside at once (P6).
+        unregisterRescue = registerOpenEditor(() => {
+          const v = view;
+          if (!v || disposed || !saver.pending()) return null;
+          return { root, path, text: v.state.doc.toString(), connected: () => v.dom.isConnected };
+        });
         // An empty note is for writing, not reading.
         if (!text.slice(frontmatterEnd(view.state)).trim() && readModeRef.current) setReadMode(false);
         else if (readModeRef.current) setReadText(text);
@@ -476,7 +562,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           retryDraftMoves(); // drafts that could not follow a renamed note last time
           pruneDrafts(); // note text does not stay in app data for ever
         }
-        void offerKept(draftToOffer(root, path, text));
+        void offerKept(draftToOffer(root, path, text), text);
         // A new note opens with its name being typed in the tree; don't steal that focus.
         // Nor after a click in the file tree: the keyboard stays there (Delete on the row).
         const inTree = document.activeElement?.closest(".tree") != null;
@@ -504,14 +590,17 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       saver.restored();
     };
 
-    /** A text kept for another note that met this one when a note moved onto its name: out as its own note. */
+    /**
+     * Another text kept for this note beside its draft (a note moved onto its name, a rescue after
+     * an error screen, lib/emergency): out as its own note.
+     */
     const offerExtra = async (key: string, draft: Draft) => {
       const out = await useApp
         .getState()
         .ask(
           tx("저장하지 못한 글"),
           tx(
-            "이 노트로 옮겨 온, 저장하지 못하고 따로 보관한 글이 하나 더 있습니다 ({0}). 새 노트로 꺼낼까요?\n\n취소하면 그대로 두고 다음에 이 노트를 열 때 다시 묻습니다.",
+            "이 노트에 저장하지 못하고 따로 보관한 글이 하나 더 있습니다 ({0}). 새 노트로 꺼낼까요?\n\n취소하면 그대로 두고 다음에 이 노트를 열 때 다시 묻습니다.",
             new Date(draft.at).toLocaleString(dateLocale()),
           ),
           tx("새 노트로 꺼내기"),
@@ -533,17 +622,20 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     };
 
     /** On opening: this note's kept text, then any others kept beside it, one question at a time. */
-    const offerKept = async (draft: Draft | null) => {
+    const offerKept = async (draft: Draft | null, diskText: string) => {
       if (draft) await offerDraft(draft);
       for (const e of extraDrafts(root, path)) {
         if (disposed) return;
-        await offerExtra(e.key, e.draft);
+        // The note holds it already (its last save landed after all): nothing to offer.
+        if (e.draft.text === diskText) dropExtraDraft(e.key);
+        else await offerExtra(e.key, e.draft);
       }
     };
 
     setFlushEditor((force) => save(force), side, {
-      pending: () => {
-        if (view) flushSheetEdits(view);
+      pending: (quitting) => {
+        // Before a quit also a cell still being composed, as it has no later save; it stays editable.
+        if (view) flushSheetEdits(view, quitting);
         return saver.pending();
       },
       discard: () => {
@@ -551,6 +643,12 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         if (!saver.discard()) return false;
         window.clearTimeout(timer);
         return true;
+      },
+      gone: (p, byUser) => {
+        if (p !== path) return;
+        if (view) flushSheetEdits(view);
+        // Deleted by another program: ordinary unsaved text is still saved, which makes the note again.
+        noLastSave = byUser || !saver.dirty;
       },
     });
 
@@ -560,7 +658,10 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         viewMemory.set(memoryKey, { anchor: sel.anchor, head: sel.head, top });
       }
       scrollEl?.removeEventListener("scroll", onScroll);
-      if (view) flushSheetEdits(view);
+      // Also a cell still being composed: it has no later save. Not for a deleted note, which that
+      // alone would make again; what was typed while the user's delete was under way is kept aside.
+      if (view && !noLastSave) flushSheetEdits(view, true);
+      if (noLastSave && saver.dirty) saver.discard();
       window.clearTimeout(timer);
       void saver.dispose();
       disposed = true;
@@ -570,6 +671,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       setEditorApi(null);
       unsubscribe();
       unsubscribeNotes();
+      unregisterRescue();
       setFlushEditor(async () => {}, side);
       viewRef.current = null;
       setReadText(null);

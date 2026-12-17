@@ -262,9 +262,12 @@ class SheetGrid {
     return mine.reduce<SheetBlockRange | null>((best, b) => (!best || Math.abs(b.from - near) < Math.abs(best.from - near) ? b : best), null);
   }
 
-  /** Writes the rows to the note if their content changed. Never while composing. */
-  commit() {
-    if (this.composing || !this.dirty) return;
+  /**
+   * Writes the rows to the note if their content changed. Never while composing, unless the editor
+   * is `closing`: the composition won't end in this grid any more, so its text so far is written.
+   */
+  commit(closing = false) {
+    if ((this.composing && !closing) || !this.dirty) return;
     const pos = this.locate();
     const block = pos !== null ? this.blockAt(this.view.state, pos) : this.ownBlock(this.view.state);
     if (!block) return;
@@ -469,10 +472,11 @@ const liveGrids = new WeakMap<EditorView, Set<SheetGrid>>();
 
 /**
  * Writes every grid's uncommitted cell text into the document (synchronously, focus kept).
- * Call before reading the text to save it. Skips a grid in the middle of IME composition.
+ * Call before reading the text to save it. Skips a grid in the middle of IME composition, except
+ * with `closing`: for the last save of an editor going away.
  */
-export function flushSheetEdits(view: EditorView) {
-  for (const grid of [...(liveGrids.get(view) ?? [])]) grid.commit();
+export function flushSheetEdits(view: EditorView, closing = false) {
+  for (const grid of [...(liveGrids.get(view) ?? [])]) grid.commit(closing);
 }
 
 class SheetWidget extends WidgetType {

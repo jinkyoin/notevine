@@ -1,15 +1,17 @@
 import { useEffect } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { api } from "./api";
+import { api, errorMessage } from "./api";
 import { applyTheme, useApp } from "./store";
 import { registerAppCommands } from "./appCommands";
 import { StartScreen } from "./components/StartScreen";
 import { MainLayout } from "./components/MainLayout";
 import { Toasts } from "./components/Toasts";
 import { ConfirmDialog } from "./components/ConfirmDialog";
-import { createQuit, flushBeforeQuit } from "./lib/quit";
-import { canvasSavesSettled } from "./lib/canvasSaves";
+import { AreaBoundary } from "./components/ErrorBoundary";
+import { UnkeptNotice } from "./components/UnkeptNotice";
+import { createQuit } from "./lib/quit";
+import { exitDeps, exits } from "./exit";
 import LockGate from "./lock/LockGate";
 import { useLock, whenUnlocked } from "./lock/lockStore";
 import { tx } from "./i18n";
@@ -33,9 +35,8 @@ export default function App() {
       await win.show();
       await win.setFocus();
     };
-    const quit = createQuit({
-      // Board saves still on their way, a kept board's copy too, finish before the app goes (FR-VLT-07).
-      flush: () => flushBeforeQuit({ flushEditor: () => useApp.getState().flushEditor(true), savesSettled: canvasSavesSettled }),
+    const ending = createQuit({
+      ...exitDeps,
       locked: () => useLock.getState().status?.locked === true,
       // The window may be hidden in the tray; if it can't be shown the question still waits.
       confirmDiscard: async () => {
@@ -50,6 +51,8 @@ export default function App() {
       },
       destroy: () => win.destroy(),
     });
+    // The window would not close: the app goes on, and says so.
+    const quit = () => exits.run("quit", ending).catch((e) => useApp.getState().toast(errorMessage(e), "error"));
     const unlisten = win.onCloseRequested(async (e) => {
       e.preventDefault();
       const tray = await api.appSettings().then((s) => s.tray).catch(() => false);
@@ -85,16 +88,29 @@ export default function App() {
 
   return (
     <LockGate>
-      {/* Keyed by folder: notes with the same path in two folders must not share an editor (FR-VLT-07). */}
-      {vault ? <MainLayout key={vault.root.toLowerCase()} /> : <StartScreen />}
+      {/* A render error shows in place of the failed part, not as a blank window (P6); areas inside have their own. */}
+      <AreaBoundary resetKey={vault?.root}>
+        {/* Keyed by folder: notes with the same path in two folders must not share an editor (FR-VLT-07). */}
+        {vault ? <MainLayout key={vault.root.toLowerCase()} /> : <StartScreen />}
+      </AreaBoundary>
       {/* "노트 폴더 더 열기" (FR-VLT-07): the start screen over the open folder, which stays until one is chosen. */}
       {vault && adding && (
         <div className="start-overlay">
-          <StartScreen adding />
+          <AreaBoundary>
+            <StartScreen adding />
+          </AreaBoundary>
         </div>
       )}
-      <ConfirmDialog />
-      <Toasts />
+      {/* Edited text kept only in memory, whichever screen it came from (P6): outside the folder's screen, so a folder switch keeps it. */}
+      <AreaBoundary>
+        <UnkeptNotice />
+      </AreaBoundary>
+      <AreaBoundary>
+        <ConfirmDialog />
+      </AreaBoundary>
+      <AreaBoundary>
+        <Toasts />
+      </AreaBoundary>
     </LockGate>
   );
 }
