@@ -3,10 +3,38 @@
 // CanvasView를 불러오지 않도록 따로 둔다.
 
 let chain: Promise<void> = Promise.resolve();
+/** Board saves queued or running. */
+let queued = 0;
+
+/** A board on screen, for a quit: closing the app must not lose its changes. */
+export interface ShownBoard {
+  /** True while it has changes no save has taken yet; takes in the card being written first. */
+  unsaved(): boolean;
+  /** Its last save could not be written. */
+  failed(): boolean;
+}
+const shown = new Set<ShownBoard>();
+
+/** A board comes on screen; the returned function takes it off. */
+export function registerBoard(board: ShownBoard): () => void {
+  shown.add(board);
+  return () => void shown.delete(board);
+}
+
+/** True while a board's changes are not on disk: not saved yet, or their save still on its way. */
+export function boardsUnsaved(): boolean {
+  return [...shown].some((b) => b.unsaved()) || queued > 0;
+}
+
+/** True when the board on screen could not be saved. */
+export function boardsFailed(): boolean {
+  return [...shown].some((b) => b.failed());
+}
 
 /** Runs `save` after every board save already queued; the result is that save's. */
 export function queueCanvasSave(save: () => Promise<void>): Promise<void> {
-  const run = chain.then(save);
+  queued++;
+  const run = chain.then(save).finally(() => queued--);
   chain = run.catch(() => {});
   return run;
 }

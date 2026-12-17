@@ -43,6 +43,7 @@ import {
 import { nextAfterClose, samePath } from "./lib/rail";
 import { dropSnapshot, keepSnapshot, takeSnapshot, type VaultSnapshot } from "./lib/vaultMemory";
 import { moveDrafts } from "./lib/drafts";
+import { closingSavesSettled } from "./lib/noteSaver";
 import { canvasSavesSettled, queueCanvasSave } from "./lib/canvasSaves";
 import { saveKeptBoards } from "./lib/keptBoards";
 import { useAi } from "./aiStore";
@@ -143,13 +144,21 @@ export type Flush = (force?: boolean) => Promise<boolean | void>;
 
 /** What an editor tells about edits not yet on disk (NFR-REL-01). */
 export interface UnsavedHooks {
-  /** True while there are edits not yet saved, or a save is still running. */
-  pending(): boolean;
+  /**
+   * True while there are edits not yet saved, or a save is still running. `quitting`: the app is
+   * about to end, so text still being composed counts too.
+   */
+  pending(quitting?: boolean): boolean;
   /**
    * The user chose to go on without saving: keep the text aside (drafts) and stop saving it.
    * False: it could not be kept either; the edits stay unsaved and nothing may go on.
    */
   discard(): boolean;
+  /**
+   * The note at `path` is gone and its editor is about to close: deleted here (`byUser`), or by
+   * another program. The editor's last save must not make a note the user deleted again.
+   */
+  gone?(path: string, byUser: boolean): void;
 }
 
 interface AppStore {
@@ -238,6 +247,8 @@ interface AppStore {
   switching: string | null;
   /** From the save at the start of a folder switch until it ends: editors take no typing then. */
   switchLocked: boolean;
+  /** The app is ending (lib/quit): everything is saved, so nothing more may be typed. */
+  exitLocked: boolean;
   /** The start screen is shown over the open folder to add another one ("노트 폴더 더 열기"). */
   adding: boolean;
   /** Reads the rail file into `rail`; null when it was never saved. */
@@ -391,6 +402,11 @@ let unlistenChanges: UnlistenFn | null = null;
 let switchSeq = 0;
 let switchChain: Promise<unknown> = Promise.resolve();
 let treeTimer: number | undefined;
+// Reads of the tree and note list run side by side: an answer older than the one shown is dropped.
+// Each is counted on its own, since either read can fail while the other answers.
+let treeAsked = 0;
+let treeShown = 0;
+let notesShown = 0;
 // The two editors' save functions: the main one and the split view's right pane.
 let flushMain: Flush = async () => {};
 let flushSide: Flush = async () => {};
@@ -402,6 +418,11 @@ const flushBoth: Flush = async (force) => {
 const noUnsaved: UnsavedHooks = { pending: () => false, discard: () => true };
 let unsavedMain = noUnsaved;
 let unsavedSide = noUnsaved;
+/** True while an open editor holds text not on disk, asked right before the app ends. */
+export function editorsUnsaved(): boolean {
+  // Both are asked: asking takes in a sheet cell being written.
+  return [unsavedMain, unsavedSide].map((u) => u.pending(true)).some(Boolean);
+}
 /** The save question being decided: one at a time, the next move waits for its answer. */
 let deciding: Promise<boolean> | null = null;
 function decide(run: () => Promise<boolean>): Promise<boolean> {
@@ -545,11 +566,18 @@ export const useApp = create<AppStore>((set, get) => {
     if (closed.length) set({ closedTabs: [...get().closedTabs.filter((c) => !paths.includes(c.tab.path)), ...closed].slice(-20) });
   }
 
-  /** Drops tabs of notes `keep` rejects; if the shown note goes, another tab (or none) shows. */
-  function dropMissing(keep: (path: string) => boolean): boolean {
+  /**
+   * Drops tabs of notes `keep` rejects; if the shown note goes, another tab (or none) shows.
+   * `byUser`: the user deleted them here, rather than another program.
+   */
+  function dropMissing(keep: (path: string) => boolean, byUser = false): boolean {
     const split = get().splitPath;
-    if (split && !keep(split)) set({ splitPath: null });
+    if (split && !keep(split)) {
+      unsavedSide.gone?.(split, byUser);
+      set({ splitPath: null });
+    }
     const s = tabState();
+    if (s.active && !keep(s.active)) unsavedMain.gone?.(s.active, byUser);
     if (s.tabs.every((t) => keep(t.path)) && (!s.active || keep(s.active))) return false;
     let next = dropTabs(s, keep);
     if (next.active && !keep(next.active)) next = { ...next, active: next.tabs[0]?.path ?? null };
@@ -613,6 +641,7 @@ export const useApp = create<AppStore>((set, get) => {
     tempVault: null,
     switching: null,
     switchLocked: false,
+    exitLocked: false,
     adding: false,
     tree: [],
     notes: [],
@@ -681,8 +710,16 @@ export const useApp = create<AppStore>((set, get) => {
         }, 150);
       });
       // Indexing runs in the background after opening: reload the note list (link
-      // completion, idea board, folder views) once it is done.
-      const indexed = await listen("index-ready", () => void (get().vault && get().refreshTree()));
+      // completion, idea board, folder views) once it is done. It is told once per folder: told
+      // before this folder is on screen, the list read below may be from before it, so that is
+      // noted and the list read once more then. (The signal doesn't name its folder. One of the
+      // previous folder only costs an extra read; later signals still count.)
+      let shown = false;
+      let toldEarly = false;
+      const indexed = await listen("index-ready", () => {
+        if (!shown) toldEarly = true;
+        if (get().vault) void get().refreshTree();
+      });
       unlistenChanges = () => {
         changes();
         indexed();
@@ -724,6 +761,7 @@ export const useApp = create<AppStore>((set, get) => {
         splitPath: null,
         sidebarTab: get().sidebarTab === "ideas" && !config.preset_enabled ? "files" : get().sidebarTab,
       });
+      shown = true;
       if (railed) set({ rail: railed.entries });
       useAi.getState().restore(snap?.ai);
       if (!temporary) await api.railSetActive(info.root).catch(() => {});
@@ -745,6 +783,7 @@ export const useApp = create<AppStore>((set, get) => {
         const last = ws?.open_path && exists(ws.open_path) ? ws.open_path : saved[0];
         if (last) get().openNote(last);
       }
+      if (toldEarly && !snap?.tree) void get().refreshTree(); // with a kept tree it was just read again
 
       // The history policy (FR-HIS-08) is applied each time the vault opens.
       if (config.history_thin_days || config.history_delete_days) void api.pruneHistory(false).catch(() => {});
@@ -901,11 +940,16 @@ export const useApp = create<AppStore>((set, get) => {
 
     async refreshTree() {
       const root = get().vault?.root;
+      const mine = ++treeAsked;
       const [tree, notes] = await Promise.all([attempt(() => api.listTree()), api.listNotes().catch(() => null)]);
       // The folder was switched while this was read: the answer is the previous folder's.
       if (get().vault?.root !== root) return;
-      if (notes) set({ notes });
-      if (!tree) return;
+      if (notes && mine > notesShown) {
+        notesShown = mine;
+        set({ notes });
+      }
+      if (!tree || mine < treeShown) return;
+      treeShown = mine;
       set({ tree });
       const canvas = get().canvasView;
       if (canvas && !findNode(tree, canvas)) set({ canvasView: null });
@@ -1526,7 +1570,7 @@ export const useApp = create<AppStore>((set, get) => {
       const ok = await attempt(() => api.deleteEntry(path).then(() => true));
       if (!ok) return;
       // The deleted note (or everything in the deleted folder) leaves its tabs.
-      dropMissing((p) => remapPath(p, path, "\0") === p);
+      dropMissing((p) => remapPath(p, path, "\0") === p, true);
       await recolor((p) => (remapPath(p, path, "\0") === p ? p : null));
       await get().refreshTree();
       get().toast(tx("휴지통으로 옮겼습니다"));
@@ -1549,6 +1593,10 @@ export const useApp = create<AppStore>((set, get) => {
           (r) => r !== false,
           () => false,
         );
+        // A closed editor's last save may still wait behind the one before it. Sent after the folder
+        // switched, it would be written over the new folder's note of that name. One that fails is
+        // kept aside by itself.
+        await closingSavesSettled();
         return saved || askDiscard([unsavedMain, unsavedSide]);
       });
     },

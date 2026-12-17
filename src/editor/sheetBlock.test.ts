@@ -355,6 +355,20 @@ describe("sheet widget", () => {
     expect(v.state.doc.toString()).toBe(two.replace("1,000", "8,000"));
   });
 
+  it("flushSheetEdits leaves a cell being composed alone, unless the editor is closing", () => {
+    const v = mount(doc, doc.length);
+    const name = cells(v)[2];
+    name.focus();
+    name.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    type(name, "한");
+    flushSheetEdits(v);
+    expect(v.state.doc.toString()).toBe(doc);
+    expect(document.activeElement).toBe(name);
+    v.dom.remove(); // as on unmount
+    flushSheetEdits(v, true);
+    expect(v.state.doc.toString()).toBe(doc.replace("가 |", "한 |"));
+  });
+
   it("off the page, a block changed in the meantime is not overwritten", async () => {
     const v = mount(doc, doc.length);
     const amount = cells(v)[3];

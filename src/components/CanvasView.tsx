@@ -36,7 +36,7 @@ import {
   type Side,
 } from "../lib/canvas";
 
-import { queueCanvasSave } from "../lib/canvasSaves";
+import { queueCanvasSave, registerBoard } from "../lib/canvasSaves";
 import { keepBoard } from "../lib/keptBoards";
 import { tx } from "../i18n";
 const DRAG_TYPE = "application/x-notevine-path";
@@ -71,6 +71,7 @@ export function CanvasView({ path }: { path: string }) {
   const past = useRef<Canvas[]>([]);
   const future = useRef<Canvas[]>([]);
   const dirty = useRef(false);
+  const saveFailed = useRef(false);
   const timer = useRef<number | undefined>(undefined);
   /** Goes up each time this board stops being shown (closed, or another path shown here). */
   const generation = useRef(0);
@@ -83,20 +84,22 @@ export function CanvasView({ path }: { path: string }) {
   /**
    * Saves the board. Saves of every board run one after another (`queueCanvasSave`), so a
    * flush, and a folder switch (`canvasSavesSettled`), waits for one still on its way.
+   * `last`: the board is closing, no later save will try again.
    */
-  function save(): Promise<void> {
+  function save(last = false): Promise<void> {
     window.clearTimeout(timer.current);
     // Which folder and which showing of the board this save belongs to: a late answer must
     // not move a board of another folder, or one shown again since, to this copy.
     const root = home.current;
     const gen = generation.current;
-    return queueCanvasSave(() => saveNow(root, gen));
+    return queueCanvasSave(() => saveNow(root, gen, last));
   }
 
-  async function saveNow(root: string | null, gen: number) {
+  async function saveNow(root: string | null, gen: number, last: boolean) {
     const b = boardRef.current;
     if (!dirty.current || !b) return;
     dirty.current = false;
+    saveFailed.current = false;
     if ((useApp.getState().vault?.root ?? null) !== root) {
       // The board's folder is no longer open: `path` would name a file of the other folder, so
       // nothing is written there (FR-VLT-07). The changes are kept, not dropped, and saved
@@ -146,7 +149,13 @@ export function CanvasView({ path }: { path: string }) {
         if (stillShown(root, gen) && useApp.getState().canvasView === path) openCanvas(saved.path);
       }
     } catch (e) {
-      dirty.current = true;
+      // A closed board has nobody left to save it again: kept like one whose folder was closed
+      // (lib/keptBoards), and saved beside the board when the folder opens next.
+      if (last && root !== null) keepBoard(root, path, serializeCanvas(b));
+      else {
+        dirty.current = true;
+        saveFailed.current = true;
+      }
       toast(tx("캔버스를 저장하지 못했습니다: {0}", errorMessage(e)), "error");
     }
   }
@@ -181,9 +190,14 @@ export function CanvasView({ path }: { path: string }) {
       })
       .catch((e) => live && setError(errorMessage(e)));
     setFlushEditor(() => save());
+    const unregister = registerBoard({
+      unsaved: () => takeCard() || dirty.current,
+      failed: () => dirty.current && saveFailed.current,
+    });
     return () => {
       live = false;
-      const last = save();
+      unregister();
+      const last = save(true);
       generation.current++;
       // Until another editor registers, a flush (e.g. for a folder switch) still waits for it.
       setFlushEditor(() => last);
@@ -191,10 +205,28 @@ export function CanvasView({ path }: { path: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
 
+  /**
+   * Puts the text of the card or group name being written into the board, which otherwise happens
+   * when it is left; the writing goes on. True when the board did not take it (changes are locked).
+   */
+  function takeCard(): boolean {
+    const el = stage.current?.querySelector<HTMLTextAreaElement | HTMLInputElement>(".cv-textarea, .cv-group-input");
+    const id = el?.closest<HTMLElement>("[data-id]")?.dataset.id;
+    const held = () => {
+      const n = boardRef.current?.nodes.find((x) => x.id === id);
+      return n?.type === "text" ? n.text : n?.type === "group" ? (n.label ?? "") : undefined;
+    };
+    const was = held();
+    if (!el || !id || was === undefined || el.value === was) return false;
+    commit(updateNode(boardRef.current!, id, el.matches(".cv-textarea") ? { text: el.value } : { label: el.value }));
+    return held() !== el.value;
+  }
+
   /** Changes the board; `record` keeps the previous state for Ctrl+Z. */
   function commit(next: Canvas, record = true, before = boardRef.current) {
     // No changes while the note folder switches: they could only be saved into the other folder (FR-VLT-07).
-    if (!before || next === before || useApp.getState().switchLocked) return;
+    // Nor while the app ends: they could not be saved any more.
+    if (!before || next === before || useApp.getState().switchLocked || useApp.getState().exitLocked) return;
     if (record) {
       past.current = [...past.current.slice(-99), before];
       future.current = [];
