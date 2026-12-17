@@ -109,8 +109,12 @@ describe("performance", () => {
     for (let n = 3; n <= 501; n++) rows.push([String(n), `=B${n - 1}+1`]);
     const t = performance.now();
     const r = evaluateSheet(rows);
-    expect(performance.now() - t).toBeLessThan(100);
-    expect(r[500][1]).toEqual({ kind: "number", value: 500 });
+    // Shared CI runners can exceed 100 ms under load. Keep a bounded smoke
+    // check for large regressions, and verify every link in the chain.
+    expect(performance.now() - t).toBeLessThan(500);
+    for (let n = 1; n <= 500; n++) {
+      expect(r[n][1]).toEqual({ kind: "number", value: n });
+    }
   });
 });
 

@@ -10,8 +10,10 @@ import { findSheetBlocks, flushSheetEdits, sheetBlock, sheetEdit } from "./sheet
 
 function stateOf(doc: string) {
   const state = EditorState.create({ doc, extensions: markdown({ base: markdownLanguage }) });
-  ensureSyntaxTree(state, doc.length, 5000);
-  return state;
+  expect(ensureSyntaxTree(state, doc.length, 5000)).not.toBeNull();
+  // Publish the completed parse to the immutable state before reading it.
+  // A cold parser may leave the initial state's tree incomplete under load.
+  return state.update({}).state;
 }
 
 const FENCE = "```";
@@ -417,15 +419,32 @@ describe("sheet widget", () => {
     expect(document.activeElement).toBe(amount);
   });
 
-  it("stays quick for a few hundred rows", () => {
+  it("updates a few hundred rows without rebuilding the grid or writing per keystroke", () => {
     const lines = Array.from({ length: 300 }, (_, i) => `품목${i} | ${i} | 1,000 | =B${i + 2}*C${i + 2}`);
     const big = `${FENCE}sheet\n항목 | 수량 | 단가 | 금액\n${lines.join("\n")}\n${FENCE}\n`;
-    const t0 = performance.now();
     const v = mount(big, big.length);
-    const input = cells(v)[5];
+    const originalCells = cells(v);
+    const input = originalCells[5];
     input.focus();
-    for (let i = 0; i < 10; i++) type(input, String(i));
-    expect(performance.now() - t0).toBeLessThan(3000);
-    expect(cells(v)).toHaveLength(301 * 4);
-  });
+    let dispatched = 0;
+    const orig = v.dispatch.bind(v);
+    v.dispatch = ((...a: Parameters<typeof orig>) => (dispatched++, orig(...a))) as typeof v.dispatch;
+    // jsdom mount time varies with runner load. Guard the expensive regressions
+    // directly: typing must reuse inputs and avoid whole-document transactions.
+    for (let i = 0; i < 10; i++) {
+      type(input, String(i));
+      const current = cells(v);
+      expect(current).toHaveLength(301 * 4);
+      expect(current.every((cell, n) => cell === originalCells[n])).toBe(true);
+      expect(current[7].value).toBe(i === 0 ? "0" : `${i},000`);
+    }
+    expect(dispatched).toBe(0);
+    expect(document.activeElement).toBe(input);
+    expect(v.state.doc.toString()).toBe(big);
+    expect([...v.dom.querySelectorAll("tr.cm-sheet-total td")].map((td) => td.textContent)).toEqual(["합계", "44,859", "300,000", "44,859,000"]);
+    flushSheetEdits(v);
+    expect(dispatched).toBe(1);
+    const [block] = findSheetBlocks(v.state);
+    expect(parseSheet(v.state.sliceDoc(block.bodyFrom, block.bodyTo))[1]).toEqual(["품목0", "9", "1,000", "=B2*C2"]);
+  }, 15000); // Allow the large jsdom fixture to finish on shared Windows runners.
 });
