@@ -229,9 +229,10 @@ function renderSheetHtml(body: string): string | false {
       .map((e, c) => {
         const raw = rows[r][c] ?? "";
         const text = raw.startsWith("=") ? displayCell(e) : raw;
-        if (r === 0) return cell("th", "", text);
+        // sheet-title, sheet-first: what stays in place when a large sheet scrolls (App.css).
+        if (r === 0) return cell("th", c ? "sheet-title" : "sheet-title sheet-first", text);
         const cls = e.kind === "number" ? "num" : e.kind === "error" ? "err" : "";
-        return cell("td", cls, text);
+        return cell("td", c ? cls : `${cls} sheet-first`.trim(), text);
       })
       .join("") +
     "</tr>";
@@ -242,7 +243,7 @@ function renderSheetHtml(body: string): string | false {
     ? '<tr class="sheet-total">' +
       totals
         .map((t, c) => {
-          if (c === 0) return cell("td", "", tx("합계"));
+          if (c === 0) return cell("td", "sheet-first", tx("합계"));
           if (t.kind === "sum") return cell("td", "num", formatNumber(t.value));
           if (t.kind === "error") return cell("td", "err", "#오류");
           return cell("td", "", "");
@@ -250,7 +251,7 @@ function renderSheetHtml(body: string): string | false {
         .join("") +
       "</tr>"
     : "";
-  return `<table class="sheet-block">${head}<tbody>${bodyRows}${totalRow}</tbody></table>
+  return `<div class="sheet-box"><table class="sheet-block">${head}<tbody>${bodyRows}${totalRow}</tbody></table></div>
 `;
 }
 

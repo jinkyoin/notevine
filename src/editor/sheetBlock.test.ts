@@ -6,7 +6,7 @@ import { history, undo } from "@codemirror/commands";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { parseSheet } from "../lib/sheet";
-import { findSheetBlocks, flushSheetEdits, sheetBlock, sheetEdit } from "./sheetBlock";
+import { findSheetBlocks, flushSheetEdits, restoreSheetSpots, sheetBlock, sheetEdit, sheetSpots } from "./sheetBlock";
 
 function stateOf(doc: string) {
   const state = EditorState.create({ doc, extensions: markdown({ base: markdownLanguage }) });
@@ -447,4 +447,70 @@ describe("sheet widget", () => {
     const [block] = findSheetBlocks(v.state);
     expect(parseSheet(v.state.sliceDoc(block.bodyFrom, block.bodyTo))[1]).toEqual(["품목0", "9", "1,000", "=B2*C2"]);
   }, 15000); // Allow the large jsdom fixture to finish on shared Windows runners.
+});
+
+describe("where a grid is scrolled", () => {
+  let view: EditorView;
+  const A = `${FENCE}sheet\na | b\n1 | 2\n3 | 4\n${FENCE}`;
+  const B = `${FENCE}sheet\nc | d\n5 | 6\n${FENCE}`;
+  const open = (doc: string) => {
+    const state = EditorState.create({ doc, selection: { anchor: 0 }, extensions: [markdown({ base: markdownLanguage }), history(), sheetBlock] });
+    ensureSyntaxTree(state, doc.length, 5000);
+    view = new EditorView({ state, parent: document.body });
+    view.dispatch({ selection: { anchor: 0 } });
+  };
+  const boxes = () => [...view.dom.querySelectorAll<HTMLElement>(".cm-sheet > .sheet-box")];
+  const scroll = (i: number, left: number, top: number) => {
+    const box = boxes()[i];
+    Object.defineProperty(box, "clientHeight", { value: 300, configurable: true }); // jsdom: no layout
+    Object.assign(box, { scrollLeft: left, scrollTop: top });
+    box.dispatchEvent(new Event("scroll"));
+  };
+  afterEach(() => {
+    view.destroy();
+    view.dom.remove();
+  });
+
+  it("stays when a row is deleted, a column is added and an edit is undone", () => {
+    open(`앞\n\n${A}\n`);
+    const [box] = boxes();
+    scroll(0, 70, 90);
+    view.dom.querySelectorAll<HTMLButtonElement>("button.cm-sheet-delrow")[1].click();
+    expect([box.scrollLeft, box.scrollTop]).toEqual([70, 90]);
+    undo(view);
+    expect(boxes()).toEqual([box]);
+    expect([box.scrollLeft, box.scrollTop]).toEqual([70, 90]);
+    view.dom.querySelector<HTMLButtonElement>("button.cm-sheet-addcol")!.click();
+    expect(box.scrollTop).toBe(90);
+  });
+
+  it("is remembered while the raw text is edited, and follows its sheet when another comes before it", () => {
+    open(`앞\n\n${A}\n\n글\n`);
+    scroll(0, 70, 90);
+    view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf("1 | 2") } });
+    expect(boxes()).toEqual([]);
+    view.dispatch({ changes: { from: view.state.selection.main.head, insert: "9" } });
+    view.dispatch({ selection: { anchor: 0 } });
+    expect(sheetSpots(view)).toEqual([{ left: 70, top: 90 }]);
+    view.dispatch({ changes: { from: 2, insert: `\n${B}\n\n` } });
+    ensureSyntaxTree(view.state, view.state.doc.length, 5000);
+    expect(findSheetBlocks(view.state)).toHaveLength(2);
+    expect(sheetSpots(view)).toEqual([{ left: 0, top: 0 }, { left: 70, top: 90 }]);
+  });
+
+  it("is given back when the note opens again", () => {
+    open(`앞\n\n${A}\n\n${B}\n`);
+    scroll(1, 5, 6);
+    const saved = sheetSpots(view);
+    view.destroy();
+    view.dom.remove();
+    open(`앞\n\n${A}\n\n${B}\n`);
+    restoreSheetSpots(view, saved);
+    expect(sheetSpots(view)).toEqual([{ left: 0, top: 0 }, { left: 5, top: 6 }]);
+  });
+
+  it("the buttons stand outside the part that scrolls", () => {
+    open(`앞\n\n${A}\n`);
+    for (const act of ["raw", "addrow"]) expect(view.dom.querySelector(`[data-act=${act}]`)!.closest(".sheet-box")).toBeNull();
+  });
 });

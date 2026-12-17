@@ -3130,6 +3130,16 @@ textarea.ai-instructions {
   background: var(--bg-hover);
 }
 /* ```sheet block: read-only table with a total row. */
+.note-view .sheet-box {
+  margin: 0.8em 0;
+}
+.note-view .sheet-block {
+  display: table;
+  width: auto;
+  max-width: none;
+  overflow: visible;
+  margin: 0;
+}
 .note-view .sheet-block th {
   background: var(--bg-sidebar);
 }
@@ -4074,10 +4084,12 @@ select {
 
 /* SCR-04 ```sheet block in the editor: an editable grid (src/editor/sheetBlock.ts). */
 .cm-sheet {
-  margin: 4px 0 10px;
+  /* Not a margin: CodeMirror does not measure that, and clicks below landed on the next line. */
+  padding: 4px 0 10px;
   font-family: var(--font);
   font-size: 13px;
-  overflow-x: auto;
+  /* A wide grid must not widen the note. */
+  contain: inline-size;
 }
 .cm-sheet-bar {
   display: flex;
@@ -4098,12 +4110,8 @@ select {
   color: var(--text);
   border-color: var(--border);
 }
-.cm-sheet-grid {
-  border-collapse: collapse;
-}
 .cm-sheet-grid th,
 .cm-sheet-grid td {
-  border: 1px solid var(--border);
   padding: 0;
 }
 .cm-sheet-grid th {
@@ -4117,7 +4125,6 @@ select {
 }
 .cm-sheet-grid .cm-sheet-corner {
   background: none;
-  border-color: transparent;
 }
 .cm-sheet-grid th .cm-sheet-btn {
   padding: 0 3px;
@@ -4162,6 +4169,111 @@ select {
 }
 .cm-sheet-add {
   margin-top: 2px;
+}
+
+/* A large sheet scrolls in a box of its own, in the editor and the read view, so its scroll bars are always in
+   reach. src/lib/sheetBox.ts tells when it scrolls and which of its headings and columns stay in place. */
+.sheet-box {
+  width: fit-content;
+  max-width: 100%;
+  /* Small enough to fit under the title and format bar in a low window. */
+  max-height: min(70vh, max(240px, 100vh - 260px));
+  overflow: auto;
+  isolation: isolate;
+}
+/* On a board the card is the window. */
+.cv-scroll .sheet-box {
+  max-height: 100%;
+}
+/* Not only under the mouse: it shows that there is more. */
+.sheet-box.scrolls::-webkit-scrollbar-thumb {
+  background-color: var(--scroll);
+  /* 3px of each side is the border that keeps the thumb off the edge: 8px and 40px are seen. */
+  min-width: 46px;
+  min-height: 46px;
+}
+/* Thicker than the app's other bars: a large sheet is moved by them, with the mouse. */
+.sheet-box.scrolls::-webkit-scrollbar {
+  width: 14px;
+  height: 14px;
+}
+.sheet-box.scrolls::-webkit-scrollbar-thumb:hover,
+.sheet-box.scrolls::-webkit-scrollbar-thumb:active {
+  background-color: color-mix(in srgb, var(--text) 45%, transparent);
+}
+/* Each cell draws its right and bottom line: shared (collapsed) borders don't move with a pinned cell. */
+.sheet-box > table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+.sheet-box > table th,
+.sheet-box > table td {
+  border: 0 solid var(--border);
+  border-width: 0 1px 1px 0;
+}
+.sheet-box > table tr > :first-child {
+  border-left-width: 1px;
+}
+.sheet-box > table thead th {
+  border-top-width: 1px;
+}
+.sheet-box > table .cm-sheet-corner {
+  border-color: transparent;
+}
+/* Row numbers (.sheet-num) and column letters (.sheet-letter) stay even when the heading (.sheet-title) and the
+   first column (.sheet-first) would take too much room. Each has a class of its own: with :nth-child and the
+   like, or a variable on the box, the browser restyled every cell of a large sheet once more. */
+.sheet-box.pin-col .sheet-first {
+  position: sticky;
+  left: 0; /* beside the row numbers: set on the cell */
+  z-index: 1;
+}
+.sheet-box.scrolls .sheet-num {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+}
+.sheet-box.pin-head .sheet-title {
+  position: sticky;
+  top: 0; /* under the letters: set on the cell */
+  z-index: 3;
+}
+.sheet-box.pin-head.pin-col .sheet-title.sheet-first {
+  z-index: 4;
+}
+.sheet-box.pin-head .sheet-title.sheet-num {
+  z-index: 5;
+}
+.sheet-box.scrolls .sheet-letter {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+}
+.sheet-box.pin-col .sheet-letter.sheet-first {
+  z-index: 7;
+}
+.sheet-box.scrolls .sheet-letter.sheet-num {
+  z-index: 8;
+}
+/* A box not on a whole pixel would let the text below peek out above. */
+.sheet-box.scrolls .sheet-letter,
+.sheet-box.pin-head .sheet-block .sheet-title {
+  box-shadow: 0 -1px var(--bg);
+}
+/* What passes under a pinned cell must not show through. Weighs little: total rows and headings have their own. */
+:where(.sheet-box.pin-col) .sheet-first,
+:where(.sheet-box.pin-head) .sheet-title {
+  background: var(--bg);
+}
+.sheet-box.scrolls .cm-sheet-corner {
+  background: var(--bg);
+}
+/* Printed, a sheet is whole. */
+@media print {
+  .sheet-box {
+    max-height: none;
+    overflow: visible;
+  }
 }
 
 /* 앱 잠금 (SCR-30). 잠긴 동안에는 잠금 화면 말고는 아무것도 보이지 않는다. */

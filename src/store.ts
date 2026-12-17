@@ -180,7 +180,15 @@ interface AppStore {
   sidebarTab: SidebarTab;
   editorApi: EditorApi | null;
   /** In-app confirmation waiting for an answer (see ConfirmDialog). */
-  confirm: { title: string; message: string; okLabel: string; focusCancel?: boolean; resolve: (ok: boolean) => void } | null;
+  confirm: {
+    title: string;
+    message: string;
+    okLabel: string;
+    focusCancel?: boolean;
+    /** A second way to go on, between cancel and ok. */
+    alt?: { label: string; choose: () => void };
+    resolve: (ok: boolean) => void;
+  } | null;
   config: VaultConfig;
   /** What this PC's user allowed the open vault to do. */
   trust: DeviceTrust;
@@ -304,6 +312,8 @@ interface AppStore {
   setEditorApi(e: EditorApi | null): void;
   /** Asks in an in-app dialog; resolves true when the user agrees. `focusCancel`: Enter means no. */
   ask(title: string, message: string, okLabel: string, opts?: { focusCancel?: boolean }): Promise<boolean>;
+  /** The same dialog with two ways to go on; null when the user closes it. */
+  askChoice(title: string, message: string, okLabel: string, altLabel: string): Promise<"ok" | "alt" | null>;
   setVersionView(v: { path: string; id: number | null } | null): void;
   /**
    * Opens a folder view as its own tab (or shows the one already open), in `mode` or the mode used last.
@@ -1174,6 +1184,15 @@ export const useApp = create<AppStore>((set, get) => {
       // One question on screen: the one it pushes aside is answered no, never left waiting.
       get().confirm?.resolve(false);
       return new Promise((resolve) => set({ confirm: { title, message, okLabel, focusCancel: opts?.focusCancel, resolve } }));
+    },
+
+    askChoice(title, message, okLabel, altLabel) {
+      get().confirm?.resolve(false); // as in ask
+      return new Promise((resolve) =>
+        set({
+          confirm: { title, message, okLabel, alt: { label: altLabel, choose: () => resolve("alt") }, resolve: (ok) => resolve(ok ? "ok" : null) },
+        }),
+      );
     },
 
     setVersionView(versionView) {

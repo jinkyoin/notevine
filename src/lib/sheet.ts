@@ -48,7 +48,8 @@ export function serializeSheet(rows: string[][]): string {
       const r = raw.map((c) => c.trim());
       const line = r.map(escapeCell).join(" | ");
       // An empty edge cell would be read back as an outer pipe, so such rows get explicit outer pipes.
-      return r.length > 1 && (r[0] === "" || r[r.length - 1] === "") ? `| ${line} |` : line;
+      // So does a one-column row of only backticks, which would end the ``` block.
+      return (r.length > 1 && (r[0] === "" || r[r.length - 1] === "")) || /^`{3,}$/.test(line) ? `| ${line} |` : line;
     })
     .join("\n");
 }

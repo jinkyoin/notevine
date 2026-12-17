@@ -1,4 +1,9 @@
 {
+ "큰 표를 시트로 바꿀까요?": "Turn this big table into a sheet?",
+ "붙여 넣을 표가 {0}행 x {1}열입니다. 시트로 바꾸면 화면이 몇 초 멈출 수 있습니다.": "The table you are pasting has {0} rows x {1} columns. As a sheet it may freeze the screen for a few seconds.",
+ "시트로 바꾸기": "Turn into a sheet",
+ "글자로 붙이기": "Paste as text",
+ "그사이 노트나 커서 위치가 바뀌어 표를 붙이지 않았습니다. 다시 붙여 넣으세요": "The table was not pasted because the note or the cursor changed in the meantime. Paste it again",
  "내 PC의 Ollama": "Ollama on this PC",
  "기본 (claude-opus-5-5)": "Default (claude-opus-5-5)",
  "기본 (가장 최근 모델)": "Default (latest model)",

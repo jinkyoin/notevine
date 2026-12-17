@@ -10,9 +10,11 @@ import { syntaxHighlighting } from "@codemirror/language";
 import { api, errorMessage } from "../api";
 import { useApp } from "../store";
 import { noteTitle } from "../lib/tree";
+import type { SheetSpot } from "../lib/sheetBox";
 import { frontmatterEnd, livePreview, livePreviewTheme } from "../editor/livePreview";
 import { frontmatterFold } from "../editor/frontmatterFold";
-import { flushSheetEdits, sheetBlock } from "../editor/sheetBlock";
+import { flushSheetEdits, restoreSheetSpots, sheetBlock, sheetSpots } from "../editor/sheetBlock";
+import { excelPaste } from "../editor/excelPaste";
 import { attachments, dropFilesOn, linkFor, TREE_DRAG_TYPE } from "../editor/attachments";
 import { noteHighlight } from "../editor/highlight";
 import { refreshLinks, wikiLinks } from "../editor/wikilinks";
@@ -57,8 +59,15 @@ type SaveState = "saved" | "dirty" | "saving" | "error";
 
 let historyWarned = false;
 
-/** Cursor and scroll of notes shown before, so going back to a tab finds them as they were. */
-const viewMemory = new Map<string, { anchor: number; head: number; top: number }>();
+/** Cursor and scroll of notes shown before (and of their sheets), so going back to a tab finds them as they were. */
+const viewMemory = new Map<string, { anchor: number; head: number; top: number; sheets: SheetSpot[] }>();
+/** The same for the sheets of the read view. */
+const readSheets = new Map<string, Map<string, SheetSpot>>();
+const readSheetsOf = (key: string) => {
+  let m = readSheets.get(key);
+  if (!m) readSheets.set(key, (m = new Map()));
+  return m;
+};
 
 /** The note's name above the editor; click it (or F2, unless `f2` is off) to rename the note. */
 function NoteTitle({ path, f2 = true }: { path: string; f2?: boolean }) {
@@ -407,6 +416,24 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
               colorSpans,
               frontmatterFold,
               sheetBlock,
+              excelPaste({
+                ask: async (rows, cols) => {
+                  const choice = await useApp
+                    .getState()
+                    .askChoice(
+                      tx("큰 표를 시트로 바꿀까요?"),
+                      tx("붙여 넣을 표가 {0}행 x {1}열입니다. 시트로 바꾸면 화면이 몇 초 멈출 수 있습니다.", rows, cols),
+                      tx("시트로 바꾸기"),
+                      tx("글자로 붙이기"),
+                    );
+                  return choice && (choice === "ok" ? "sheet" : "text");
+                },
+                allowed: () => {
+                  const s = useApp.getState();
+                  return !disposed && !readModeRef.current && !s.confirm && s.vault?.root === root;
+                },
+                refused: () => toast(tx("그사이 노트나 커서 위치가 바뀌어 표를 붙이지 않았습니다. 다시 붙여 넣으세요"), "error"),
+              }),
               wikiLinks({
                 path: () => path,
                 notes: () => useApp.getState().notes,
@@ -504,6 +531,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           // Back to a note shown before (another tab, back/forward): where it was left.
           const len = view.state.doc.length;
           view.dispatch({ selection: { anchor: Math.min(seen.anchor, len), head: Math.min(seen.head, len) } });
+          restoreSheetSpots(view, seen.sheets);
           requestAnimationFrame(() => scrollEl && (scrollEl.scrollTop = seen.top));
         } else {
           // Start below the properties so they stay folded (SCR-04).
@@ -655,7 +683,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     return () => {
       if (view) {
         const sel = view.state.selection.main;
-        viewMemory.set(memoryKey, { anchor: sel.anchor, head: sel.head, top });
+        viewMemory.set(memoryKey, { anchor: sel.anchor, head: sel.head, top, sheets: sheetSpots(view) });
       }
       scrollEl?.removeEventListener("scroll", onScroll);
       // Also a cell still being composed: it has no later save. Not for a deleted note, which that
@@ -722,7 +750,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
                 setReadMode(false);
               }}
             >
-              <NoteView path={path} text={readText} onToggleTask={toggleTaskAt} />
+              <NoteView path={path} text={readText} onToggleTask={toggleTaskAt} sheets={readSheetsOf(viewKey(useApp.getState().vault?.root ?? "", path))} />
             </div>
           )}
           <NoteTags path={path} />

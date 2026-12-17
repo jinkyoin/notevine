@@ -18,6 +18,17 @@ export function ConfirmDialog() {
           <button className="btn ghost" autoFocus={c.focusCancel} onClick={() => answer(false)}>
             {tx("취소")}
           </button>
+          {c.alt && (
+            <button
+              className="btn"
+              onClick={() => {
+                useApp.setState({ confirm: null });
+                c.alt!.choose();
+              }}
+            >
+              {c.alt.label}
+            </button>
+          )}
           <button className="btn primary" autoFocus={!c.focusCancel} onClick={() => answer(true)}>
             {c.okLabel}
           </button>

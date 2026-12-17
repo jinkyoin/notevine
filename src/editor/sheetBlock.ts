@@ -2,12 +2,13 @@
 // When the cursor is inside the block the raw text is shown for editing (same pattern as frontmatterFold).
 // Cells write to the note only when a cell is left (blur, Enter, Tab) and its content actually changed;
 // while typing (and never during IME composition) only the grid's own results and totals update.
-import { type EditorState, type Extension, type Range, StateField, type TransactionSpec } from "@codemirror/state";
+import { type EditorState, type Extension, type Range, StateField, type Transaction, type TransactionSpec } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import { computeTotals, displayCell, formatNumber, parseSheet, serializeSheet } from "../lib/sheet";
 import { columnLetters, deleteColumnRefs, deleteRowRefs, evaluateSheet, shiftFormulaRows, type Evaluated } from "../lib/sheetFormula";
 
+import { pinSheet, placePinned, revealCell, type SheetSpot } from "../lib/sheetBox";
 import { tx } from "../i18n";
 
 export type SheetBlockRange = { from: number; to: number; bodyFrom: number; bodyTo: number };
@@ -66,6 +67,8 @@ class SheetGrid {
   /** The rows as last read from the document. */
   private base: string[][] = [];
   private inputs: HTMLInputElement[][] = [];
+  /** Scrolls a large grid; the buttons stand outside it, always in reach. */
+  private box = el("div", "sheet-box");
   private table = el("table", "cm-sheet-grid");
   private dirty = false;
   private composing = false;
@@ -76,6 +79,7 @@ class SheetGrid {
     private readonly view: EditorView,
     rows: string[][],
     from: number,
+    spot: SheetSpot,
   ) {
     this.lastFrom = from;
     this.load(rows);
@@ -88,9 +92,11 @@ class SheetGrid {
     add.type = "button";
     add.dataset.act = "addrow";
     add.title = tx("행 추가");
-    this.dom.append(bar, this.table, add);
+    this.box.append(this.table);
+    this.dom.append(bar, this.box, add);
     this.listen();
     this.render();
+    pinSheet(this.box, spot);
     let set = liveGrids.get(view);
     if (!set) liveGrids.set(view, (set = new Set()));
     set.add(this);
@@ -137,13 +143,14 @@ class SheetGrid {
     const ev = evaluateSheet(this.rows);
     const delTitle = tx("지운 행·열을 가리키던 수식은 #참조가 됩니다");
     const head = el("tr");
-    head.append(el("th", "cm-sheet-corner"));
+    // sheet-…: what stays in place when a large grid scrolls (App.css).
+    head.append(el("th", "cm-sheet-corner sheet-letter sheet-num"));
     for (let c = 0; c < width; c++) {
-      const th = el("th", "cm-sheet-col", columnLetters(c));
+      const th = el("th", `cm-sheet-col sheet-letter${c ? "" : " sheet-first"}`, columnLetters(c));
       if (width > 1) th.append(this.button("×", "delcol", delTitle, c));
       head.append(th);
     }
-    const addCol = el("th", "cm-sheet-corner");
+    const addCol = el("th", "cm-sheet-corner sheet-letter");
     addCol.append(this.button("+", "addcol", tx("열 추가")));
     head.append(addCol);
     const thead = el("thead");
@@ -151,7 +158,7 @@ class SheetGrid {
     const tbody = el("tbody");
     this.inputs = this.rows.map((_, r) => {
       const tr = el("tr", r === 0 ? "cm-sheet-head" : undefined);
-      const num = el("th", "cm-sheet-rownum", String(r + 1));
+      const num = el("th", `cm-sheet-rownum sheet-num${r ? "" : " sheet-title"}`, String(r + 1));
       if (this.rows.length > 1) num.append(this.button("×", "delrow", delTitle, r));
       tr.append(num);
       const cells: HTMLInputElement[] = [];
@@ -163,7 +170,7 @@ class SheetGrid {
         input.dataset.c = String(c);
         input.value = this.display(r, c, ev);
         this.mark(input, r, c, ev);
-        const td = el("td");
+        const td = el("td", [r ? "" : "sheet-title", c ? "" : "sheet-first"].join(" ").trim());
         td.append(input);
         tr.append(td);
         cells.push(input);
@@ -172,7 +179,11 @@ class SheetGrid {
       return cells;
     });
     tbody.append(this.totalRow(width));
+    const { scrollLeft, scrollTop } = this.box;
     this.table.replaceChildren(thead, tbody);
+    placePinned(this.box);
+    this.box.scrollLeft = scrollLeft;
+    this.box.scrollTop = scrollTop;
     if (focus) this.focusCell(focus.r, focus.c, focus.start, focus.end);
   }
 
@@ -198,11 +209,11 @@ class SheetGrid {
       tr.hidden = true;
       return tr;
     }
-    tr.append(el("th"));
+    tr.append(el("th", "sheet-num"));
     for (let c = 0; c < width; c++) {
       const t = totals[c] ?? { kind: "none" };
       const text = c === 0 ? tx("합계") : t.kind === "sum" ? formatNumber(t.value) : t.kind === "error" ? "#오류" : "";
-      tr.append(el("td", t.kind === "error" ? "err" : t.kind === "sum" ? "num" : undefined, text));
+      tr.append(el("td", c === 0 ? "sheet-first" : t.kind === "error" ? "err" : t.kind === "sum" ? "num" : undefined, text));
     }
     return tr;
   }
@@ -222,14 +233,30 @@ class SheetGrid {
     );
     const old = this.table.querySelector("tr.cm-sheet-total");
     old?.replaceWith(this.totalRow(this.width()));
+    placePinned(this.box, this.table.querySelector("tr.cm-sheet-total") ?? undefined);
   }
 
   private focusCell(r: number, c: number, start: number | null = null, end: number | null = null) {
     const input = this.inputs[r]?.[c];
     if (!input) return;
-    input.focus();
+    input.focus({ preventScroll: true });
+    this.reveal(input);
     const len = input.value.length;
     input.setSelectionRange(start ?? len, end ?? len);
+  }
+
+  /** Scrolls the grid, then the note, just enough to show the cell. */
+  private reveal(input: HTMLInputElement) {
+    revealCell(this.box, input);
+    let page = this.dom.parentElement;
+    while (page && !(page.scrollHeight > page.clientHeight && /auto|scroll/.test(getComputedStyle(page).overflowY))) page = page.parentElement;
+    if (!page) return;
+    // The title and format bar pinned over the note, as for the cursor (see Editor.tsx).
+    const covered = this.view.state.facet(EditorView.scrollMargins).reduce((top, f) => Math.max(top, f(this.view)?.top ?? 0), 0);
+    const at = input.getBoundingClientRect();
+    const top = page.getBoundingClientRect().top;
+    if (at.top < top + covered) page.scrollTop -= top + covered - at.top;
+    else if (at.bottom > top + page.clientHeight) page.scrollTop += at.bottom - top - page.clientHeight;
   }
 
   /** The block's start in the document, while the widget is on screen. */
@@ -351,6 +378,7 @@ class SheetGrid {
         for (const row of this.rows) while (row.length < width) row.push("");
         this.baseLen = this.rows.map(() => width);
       });
+      this.box.scrollLeft = this.box.scrollWidth; // the new column, and "+" for the next
     } else if (act === "delrow" && this.rows.length > 1) {
       this.change(() => {
         this.rows.splice(i, 1);
@@ -483,6 +511,7 @@ class SheetWidget extends WidgetType {
   constructor(
     readonly body: string,
     readonly from: number,
+    readonly spot: SheetSpot,
   ) {
     super();
   }
@@ -491,7 +520,7 @@ class SheetWidget extends WidgetType {
     return o.body === this.body;
   }
   toDOM(view: EditorView) {
-    const grid = new SheetGrid(view, parseSheet(this.body), this.from);
+    const grid = new SheetGrid(view, parseSheet(this.body), this.from, this.spot);
     grids.set(grid.dom, grid);
     return grid.dom;
   }
@@ -505,7 +534,8 @@ class SheetWidget extends WidgetType {
     grids.get(dom)?.detach();
   }
   get estimatedHeight() {
-    return (this.body.split("\n").length + 3) * 28;
+    // A large grid scrolls in its box (70vh at most, see .sheet-box).
+    return Math.min(this.body.split("\n").length * 28, window.innerHeight * 0.7) + 3 * 28;
   }
   // Keys, clicks and IME events in the grid belong to its inputs, not the editor.
   ignoreEvent() {
@@ -513,10 +543,29 @@ class SheetWidget extends WidgetType {
   }
 }
 
-function build(state: EditorState): DecorationSet {
+/**
+ * `spots`: where each sheet is scrolled, in order, so a grid made anew (after its raw text was shown, or
+ * after it was scrolled off the page) is where it was. Not part of the note: the grids write to them.
+ */
+type Sheets = { deco: DecorationSet; spots: SheetSpot[]; from: number[] };
+
+/** The spots for `blocks`. Matched by place when sheets came or went; a longer list is one parsed further. */
+function spotsFor(blocks: SheetBlockRange[], tr?: Transaction, old?: Sheets): SheetSpot[] {
+  const spots = old?.spots ?? [];
+  if (!old || !tr?.docChanged || blocks.length === old.from.length) {
+    while (spots.length < blocks.length) spots.push({ left: 0, top: 0 });
+    return spots;
+  }
+  const at = new Map(old.from.map((from, i) => [tr.changes.mapPos(from, 1), spots[i]]));
+  return blocks.map((b) => at.get(b.from) ?? { left: 0, top: 0 });
+}
+
+function build(state: EditorState, tr?: Transaction, old?: Sheets): Sheets {
   const out: Range<Decoration>[] = [];
   const sel = state.selection.main;
-  for (const b of findSheetBlocks(state)) {
+  const blocks = findSheetBlocks(state);
+  const spots = spotsFor(blocks, tr, old);
+  blocks.forEach((b, i) => {
     if (sel.from <= b.to && sel.to >= b.from) {
       // Editing the raw text: mark its lines, no widget.
       for (let pos = b.from; pos <= b.to; ) {
@@ -525,19 +574,30 @@ function build(state: EditorState): DecorationSet {
         pos = line.to + 1;
       }
     } else {
-      const widget = new SheetWidget(state.sliceDoc(b.bodyFrom, b.bodyTo), b.from);
+      const widget = new SheetWidget(state.sliceDoc(b.bodyFrom, b.bodyTo), b.from, spots[i]);
       out.push(Decoration.replace({ widget, block: true }).range(b.from, b.to));
     }
-  }
-  return Decoration.set(out);
+  });
+  return { deco: Decoration.set(out), spots, from: blocks.map((b) => b.from) };
 }
 
-export const sheetBlock: Extension = StateField.define<DecorationSet>({
-  create: build,
-  update(deco, tr) {
+const sheets = StateField.define<Sheets>({
+  create: (state) => build(state),
+  update(old, tr) {
     // Rebuilding only walks the document's top-level nodes; unchanged grids are kept (eq on the body).
-    if (!tr.docChanged && !tr.selection && syntaxTree(tr.startState) === syntaxTree(tr.state)) return deco;
-    return build(tr.state);
+    if (!tr.docChanged && !tr.selection && syntaxTree(tr.startState) === syntaxTree(tr.state)) return old;
+    return build(tr.state, tr, old);
   },
-  provide: (f) => EditorView.decorations.from(f),
+  provide: (f) => EditorView.decorations.from(f, (s) => s.deco),
 });
+
+export const sheetBlock: Extension = sheets;
+
+/** Where the note's sheets are scrolled, to give back with `restoreSheetSpots` when the note opens again. */
+export const sheetSpots = (view: EditorView): SheetSpot[] => view.state.field(sheets).spots.map((s) => ({ ...s }));
+
+/** Call before the grids are first shown. Also for sheets the parser has yet to reach. */
+export function restoreSheetSpots(view: EditorView, saved: SheetSpot[]) {
+  const { spots } = view.state.field(sheets);
+  saved.forEach((s, i) => Object.assign((spots[i] ??= { left: 0, top: 0 }), s));
+}
