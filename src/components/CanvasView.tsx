@@ -6,6 +6,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorMessage } from "../api";
 import { useApp } from "../store";
 import { safeHtml } from "../lib/safeHtml";
+import { pinSheets } from "../lib/sheetBox";
 import { BackButton } from "./BackButton";
 import { findNode, noteTitle } from "../lib/tree";
 import { rankNotes } from "../lib/fuzzy";
@@ -683,9 +684,14 @@ function CardView({
     if (n.type === "file" && text) return safeHtml(text.slice(0, 3000));
     return "";
   }, [n, text]);
+  const card = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (card.current) pinSheets(card.current);
+  }, [html, editing]);
 
   return (
     <div
+      ref={card}
       className={["cv-node", n.type, selected ? "on" : "", color ? "colored" : "", exists ? "" : "missing"].join(" ")}
       style={style}
       data-id={n.id}

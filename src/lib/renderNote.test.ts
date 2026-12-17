@@ -163,8 +163,8 @@ describe("sheet block", () => {
 
   it("renders a table with header, number cells and a total row", () => {
     const html = sheet("항목 | 금액\n a | 1,200\n b | 800");
-    expect(html).toContain('class="sheet-block"');
-    expect(html).toContain("<th>항목</th>");
+    expect(html).toContain('<div class="sheet-box"><table class="sheet-block">');
+    expect(html).toContain('<th class="sheet-title sheet-first">항목</th>');
     expect(html).toContain('<td class="num">1,200</td>');
     expect(html).toContain("sheet-total");
     expect(html).toContain("합계");

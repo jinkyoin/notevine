@@ -1,5 +1,5 @@
 // SCR-04 읽기 모드: 서식이 적용된 노트. 링크·태그·체크박스는 눌러서 쓸 수 있다.
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "../api";
@@ -9,6 +9,7 @@ import { noteExists, resolveDest } from "../editor/wikilinks";
 import { safeHtml } from "../lib/safeHtml";
 import { headingKey, noteBlock, noteSection } from "../lib/headings";
 import { drawRichBlocks } from "../lib/richBlocks";
+import { pinSheets, type SheetSpot } from "../lib/sheetBox";
 
 import { tx } from "../i18n";
 import { youtubeBox } from "../lib/video";
@@ -54,7 +55,7 @@ async function fillEmbeds(
   root: HTMLElement,
   from: string,
   chain: string[],
-  ctx: { openPath: string; openText: string; notes: NoteRef[]; live: () => boolean },
+  ctx: { openPath: string; openText: string; notes: NoteRef[]; live: () => boolean; sheets: Map<string, SheetSpot> },
 ) {
   const spans = [...root.querySelectorAll<HTMLElement>("span.note-embed")];
   await Promise.all(
@@ -87,6 +88,7 @@ async function fillEmbeds(
       markLinks(body, ctx.notes);
       fillImages(body, found, ctx.live);
       void drawRichBlocks(body, ctx.live);
+      pinSheets(body, ctx.sheets);
       await fillEmbeds(body, found, [...chain, key], ctx);
     }),
   );
@@ -95,7 +97,8 @@ async function fillEmbeds(
 /** Last jump scrolled to, kept across read-mode toggles so a jump is followed only once. */
 let scrolledSeq = 0;
 
-export function NoteView({ path, text, onToggleTask }: { path: string; text: string; onToggleTask: (index: number) => void }) {
+/** `sheets`: where each sheet is scrolled, kept by the caller for when the note is shown again. */
+export function NoteView({ path, text, onToggleTask, sheets }: { path: string; text: string; onToggleTask: (index: number) => void; sheets: Map<string, SheetSpot> }) {
   const box = useRef<HTMLDivElement>(null);
   const html = useMemo(() => safeHtml(text), [text]);
   const notes = useApp((s) => s.notes);
@@ -112,12 +115,16 @@ export function NoteView({ path, text, onToggleTask }: { path: string; text: str
     el.querySelectorAll(".note-embed-body, .note-embed-note").forEach((b) => b.remove());
     markLinks(el, notes);
     fillImages(el, path, isLive);
-    void fillEmbeds(el, path, [`${path}#`], { openPath: path, openText: text, notes, live: isLive });
+    void fillEmbeds(el, path, [`${path}#`], { openPath: path, openText: text, notes, live: isLive, sheets });
     return () => {
       live = false;
     };
     // `text` is left out: `html` changes with it.
-  }, [html, notes, path, savedSeq]);
+  }, [html, notes, path, savedSeq, sheets]);
+
+  useLayoutEffect(() => {
+    if (box.current) pinSheets(box.current, sheets);
+  }, [html, sheets]);
 
   // Formulas and Mermaid diagrams (FR-EDT-08), drawn after sanitizing.
   useEffect(() => {
