@@ -6,7 +6,7 @@ import { history, undo } from "@codemirror/commands";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { parseSheet } from "../lib/sheet";
-import { findSheetBlocks, flushSheetEdits, restoreSheetSpots, sheetBlock, sheetEdit, sheetSpots } from "./sheetBlock";
+import { findSheetBlocks, flushSheetEdits, restoreSheetSpots, sheetBlock, sheetEdit, sheetSpots, sheetTextNow } from "./sheetBlock";
 
 function stateOf(doc: string) {
   const state = EditorState.create({ doc, extensions: markdown({ base: markdownLanguage }) });
@@ -369,6 +369,38 @@ describe("sheet widget", () => {
     v.dom.remove(); // as on unmount
     flushSheetEdits(v, true);
     expect(v.state.doc.toString()).toBe(doc.replace("가 |", "한 |"));
+  });
+
+  it("sheetTextNow (PDF, print) puts a cell not yet left into the note and reads it, focus kept", () => {
+    const v = mount(doc, doc.length);
+    const name = cells(v)[2];
+    name.focus();
+    type(name, "최신글");
+    expect(sheetTextNow(v)).toBe(doc.replace("가 |", "최신글 |"));
+    expect(v.state.doc.toString()).toBe(doc.replace("가 |", "최신글 |"));
+    expect(document.activeElement).toBe(name);
+  });
+
+  it("sheetTextNow reads a cell being composed without writing it or breaking the composition", () => {
+    const two = `${doc}\n${FENCE}sheet\nx | y\n1 | 2\n${FENCE}\n`;
+    const v = mount(two, 0);
+    // A cell left with its text not written yet in the first grid, one being composed in the second.
+    const amount = cells(v)[3];
+    amount.focus();
+    type(amount, "5");
+    const second = cells(v)[8];
+    second.focus(); // leaving the first writes it, as the user would
+    second.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    type(second, "한");
+    const before = v.state.doc.toString();
+    const text = sheetTextNow(v);
+    expect(text).toBe(two.replace("1,000", "5").replace("1 | 2", "한 | 2"));
+    // The document has no half-typed syllable, and the cell keeps the focus and its composition.
+    expect(v.state.doc.toString()).toBe(before);
+    expect(document.activeElement).toBe(second);
+    second.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    second.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    expect(v.state.doc.toString()).toBe(text);
   });
 
   it("off the page, a block changed in the meantime is not overwritten", async () => {

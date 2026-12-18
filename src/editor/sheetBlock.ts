@@ -2,7 +2,7 @@
 // When the cursor is inside the block the raw text is shown for editing (same pattern as frontmatterFold).
 // Cells write to the note only when a cell is left (blur, Enter, Tab) and its content actually changed;
 // while typing (and never during IME composition) only the grid's own results and totals update.
-import { type EditorState, type Extension, Facet, type Range, StateField, type Transaction, type TransactionSpec } from "@codemirror/state";
+import { ChangeSet, type EditorState, type Extension, Facet, type Range, StateField, type Transaction, type TransactionSpec } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import { computeTotals, displayCell, formatNumber, parseSheet, serializeSheet } from "../lib/sheet";
@@ -350,6 +350,24 @@ class SheetGrid {
     if (spec) this.view.dispatch(spec);
   }
 
+  /** Cell text not yet written into the document. */
+  get unwritten(): boolean {
+    return this.dirty;
+  }
+
+  /**
+   * The rows written into `state`, without dispatching: what `commit()` would write, for a cell
+   * still being composed, whose composition must not be broken. `map` takes a position in the view's
+   * document to `state`'s.
+   */
+  appliedTo(state: EditorState, map: (pos: number) => number): Transaction | null {
+    if (!this.dirty) return null;
+    const pos = this.locate();
+    const block = pos !== null ? this.blockAt(state, map(pos)) : this.ownBlock(state);
+    const spec = block && sheetEdit(state, block, this.output());
+    return spec ? state.update(spec) : null;
+  }
+
   /** The document changed under the widget (our own commit, undo, an outside edit). */
   sync(rows: string[][]) {
     if (sameRows(parseSheet(serializeSheet(this.output())), rows)) {
@@ -678,6 +696,30 @@ const liveGrids = new WeakMap<EditorView, Set<SheetGrid>>();
  */
 export function flushSheetEdits(view: EditorView, closing = false) {
   for (const grid of [...(liveGrids.get(view) ?? [])]) grid.commit(closing);
+}
+
+/** True when a grid of this editor has cell text not yet written into the document. */
+export function hasSheetEdits(view: EditorView): boolean {
+  return [...(liveGrids.get(view) ?? [])].some((grid) => grid.unwritten);
+}
+
+/**
+ * The note's text as the screen shows it now, for printing it (FR-EXP-01·02). Cell text not yet left
+ * goes into the document as a save would put it (focus kept; the note is then saved as after any edit).
+ * A cell in the middle of IME composition is left alone, so the syllable being typed is not broken:
+ * its text so far is put into a copy of the document only. Nothing is written to disk here.
+ */
+export function sheetTextNow(view: EditorView): string {
+  flushSheetEdits(view);
+  let state = view.state;
+  let changes = ChangeSet.empty(state.doc.length);
+  for (const grid of [...(liveGrids.get(view) ?? [])]) {
+    const tr = grid.appliedTo(state, (pos) => changes.mapPos(pos));
+    if (!tr) continue;
+    changes = changes.compose(tr.changes);
+    state = tr.state;
+  }
+  return state.doc.toString();
 }
 
 class SheetWidget extends WidgetType {

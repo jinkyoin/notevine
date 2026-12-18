@@ -47,6 +47,7 @@ import { closingSavesSettled } from "./lib/noteSaver";
 import { canvasSavesSettled, queueCanvasSave } from "./lib/canvasSaves";
 import { saveKeptBoards } from "./lib/keptBoards";
 import { useAi } from "./aiStore";
+import { markVaultClosing, vaultHoldReason } from "./lib/vaultHold";
 
 import { dateLocale, tx } from "./i18n";
 export type ToastKind = "info" | "error";
@@ -825,6 +826,13 @@ export const useApp = create<AppStore>((set, get) => {
           get().toast(tx("AI 제안을 적용하는 중입니다. 끝난 뒤에 노트 폴더를 바꾸세요"), "error");
           return false;
         }
+        // A PDF export or print is reading this folder's notes (FR-EXP-01·02).
+        const held = vaultHoldReason();
+        if (held) {
+          if (mine === switchSeq) set({ switching: null });
+          get().toast(held, "error");
+          return false;
+        }
         const prev = get().vault;
         const prevTemp = !!prev && !!get().tempVault && samePath(get().tempVault!, prev.root);
         // Dialogs about the shown folder's notes close; typing stops until the switch is over.
@@ -861,31 +869,41 @@ export const useApp = create<AppStore>((set, get) => {
       const cur = get().vault;
       const target = path ?? cur?.root;
       if (!target) return;
-      // Closing the shown folder: settle its unsaved edits before the rail changes, so cancelling
-      // leaves everything as it was, and a later failed open is not taken for a cancel.
-      if (cur && samePath(cur.root, target) && !(await get().flushOrAsk())) return;
-      const temp = get().tempVault;
-      if (temp && samePath(temp, target)) {
-        // Back to the rail: the folder shown there last, else its first one, else the start screen.
-        const r = await get().loadRail();
-        const order = [...new Set([r?.active, ...(r?.entries ?? []).map((e) => e.path)].filter((p): p is string => !!p))];
-        for (const p of order) if (await get().switchVault(p)) return;
-        await get().closeVault();
-        return;
-      }
-      const before = get().rail.map((e) => e.path);
-      const r = await attempt(() => api.railRemove(target));
-      if (r) set({ rail: r.entries });
-      dropSnapshot(target);
-      if (!cur || !samePath(cur.root, target)) return;
-      for (const p of nextAfterClose(before, target)) {
-        if (await get().switchVault(p)) {
-          dropSnapshot(target);
+      const shown = !!cur && samePath(cur.root, target);
+      const held = shown ? vaultHoldReason() : null;
+      if (held) return get().toast(held, "error");
+      // From here until the close is over a PDF export or print does not start (FR-EXP-01·02):
+      // checked and marked with no wait between, so the two are never under way together.
+      const release = shown ? markVaultClosing() : null;
+      try {
+        // Closing the shown folder: settle its unsaved edits before the rail changes, so cancelling
+        // leaves everything as it was, and a later failed open is not taken for a cancel.
+        if (shown && !(await get().flushOrAsk())) return;
+        const temp = get().tempVault;
+        if (temp && samePath(temp, target)) {
+          // Back to the rail: the folder shown there last, else its first one, else the start screen.
+          const r = await get().loadRail();
+          const order = [...new Set([r?.active, ...(r?.entries ?? []).map((e) => e.path)].filter((p): p is string => !!p))];
+          for (const p of order) if (await get().switchVault(p)) return;
+          await get().closeVault();
           return;
         }
+        const before = get().rail.map((e) => e.path);
+        const r = await attempt(() => api.railRemove(target));
+        if (r) set({ rail: r.entries });
+        dropSnapshot(target);
+        if (!shown) return;
+        for (const p of nextAfterClose(before, target)) {
+          if (await get().switchVault(p)) {
+            dropSnapshot(target);
+            return;
+          }
+        }
+        dropSnapshot(target);
+        await get().closeVault();
+      } finally {
+        release?.();
       }
-      dropSnapshot(target);
-      await get().closeVault();
     },
 
     async pinTempVault() {
@@ -941,11 +959,19 @@ export const useApp = create<AppStore>((set, get) => {
     },
 
     async closeVault() {
-      if (!(await get().flushOrAsk())) return;
-      unlistenChanges?.();
-      unlistenChanges = null;
-      await attempt(() => api.closeVault());
-      showStart();
+      const held = vaultHoldReason();
+      if (held) return get().toast(held, "error");
+      // No PDF export or print starts while this waits on the save question (FR-EXP-01·02).
+      const release = markVaultClosing();
+      try {
+        if (!(await get().flushOrAsk())) return;
+        unlistenChanges?.();
+        unlistenChanges = null;
+        await attempt(() => api.closeVault());
+        showStart();
+      } finally {
+        release();
+      }
     },
 
     async refreshTree() {

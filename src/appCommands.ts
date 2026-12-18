@@ -13,6 +13,15 @@ import { tx } from "./i18n";
 const st = () => useApp.getState();
 const hasVault = () => !!st().vault;
 const hasNote = () => !!st().openPath;
+/** The note in the editor (not a PDF, canvas, folder view or old version in its place), as clipTarget in store.ts. */
+const noteOnScreen = (): string | null => {
+  const s = st();
+  const open = s.openPath;
+  if (!open || !/\.md$/i.test(open) || !s.editorApi) return null;
+  return s.pdfView || s.canvasView || s.tableView !== null || s.versionView ? null : open;
+};
+/** Printing code (and what it draws with) loads only when used. */
+const printing = () => import("./lib/printNote");
 /**
  * Shortcuts that open dialogs shouldn't fire while another dialog is up. The palette
  * doesn't count: it lists commands while it is open and closes itself before running one.
@@ -131,6 +140,21 @@ export function registerAppCommands(): () => void {
       keys: "Ctrl+E",
       when: hasNote,
       run: () => st().setReadMode(!st().readMode),
+    },
+    // FR-EXP-01·02: the note on screen, as the read view shows it.
+    {
+      id: "note.exportPdf",
+      title: tx("PDF로 내보내기"),
+      keywords: tx("PDF 내보내기 저장 출력 제출 문서 export"),
+      when: () => !!noteOnScreen() && noModal(),
+      run: async () => (await printing()).exportNotePdf(noteOnScreen()!),
+    },
+    {
+      id: "note.print",
+      title: tx("인쇄"),
+      keywords: tx("인쇄 프린트 출력 종이 print"),
+      when: () => !!noteOnScreen() && noModal(),
+      run: async () => (await printing()).printNote(noteOnScreen()!),
     },
     { id: "nav.back", title: tx("이전 노트"), keys: "Alt+ArrowLeft", when: hasVault, run: () => st().goBack() },
     { id: "nav.forward", title: tx("다음 노트"), keys: "Alt+ArrowRight", when: hasVault, run: () => st().goForward() },

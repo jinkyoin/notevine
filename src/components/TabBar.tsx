@@ -138,6 +138,13 @@ export function TabBar() {
               ...(menu.path !== active
                 ? ([[tx("오른쪽에 나란히 열기"), () => useApp.getState().openSplit(menu.path)]] as [string, () => void][])
                 : []),
+              // FR-EXP-01·02
+              ...(/\.md$/i.test(menu.path)
+                ? ([
+                    [tx("PDF로 내보내기…"), () => void import("../lib/printNote").then((m) => m.exportNotePdf(menu.path))],
+                    [tx("인쇄…"), () => void import("../lib/printNote").then((m) => m.printNote(menu.path))],
+                  ] as [string, () => void][])
+                : []),
             ] as [string, () => void][]
           ).map(([label, run]) => (
             <li

@@ -67,6 +67,8 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-future = "0.3"
+# FR-EXP-01 PDF export: WebView2 PrintToPdf. Already in the tree through wry (same version).
+webview2-com = "0.39"
 
 [profile.release]
 codegen-units = 1

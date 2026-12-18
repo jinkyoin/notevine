@@ -13,7 +13,8 @@ import { noteTitle } from "../lib/tree";
 import type { SheetSpot } from "../lib/sheetBox";
 import { frontmatterEnd, livePreview, livePreviewTheme } from "../editor/livePreview";
 import { frontmatterFold } from "../editor/frontmatterFold";
-import { flushSheetEdits, restoreSheetSpots, sheetBlock, sheetMergeEnv, sheetSpots } from "../editor/sheetBlock";
+import { flushSheetEdits, hasSheetEdits, restoreSheetSpots, sheetBlock, sheetMergeEnv, sheetSpots, sheetTextNow } from "../editor/sheetBlock";
+import { registerShownNote } from "../lib/shownNotes";
 import { excelPaste } from "../editor/excelPaste";
 import { attachments, dropFilesOn, linkFor, TREE_DRAG_TYPE } from "../editor/attachments";
 import { noteHighlight } from "../editor/highlight";
@@ -223,6 +224,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     let disposed = false;
     let docTimer: number | undefined;
     let unregisterRescue = () => {};
+    let unregisterShown = () => {};
     // The right pane leaves the shared hooks alone: they belong to the main editor.
     const { setDocText, setEditText, setEditorApi } = side
       ? { setDocText: () => {}, setEditText: () => {}, setEditorApi: () => {} }
@@ -537,6 +539,17 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           if (!v || disposed || !saver.pending()) return null;
           return { root, path, text: v.state.doc.toString(), connected: () => v.dom.isConnected };
         });
+        // PDF export and print read the note from here, as shown and without saving (FR-EXP-01·02).
+        const shownView = view;
+        unregisterShown = registerShownNote({
+          root,
+          path,
+          side,
+          text: () => sheetTextNow(shownView),
+          connected: () => !disposed && shownView.dom.isConnected,
+          focused: () => shownView.dom.contains(document.activeElement),
+          pending: () => saver.pending() || hasSheetEdits(shownView),
+        });
         // An empty note is for writing, not reading.
         if (!text.slice(frontmatterEnd(view.state)).trim() && readModeRef.current) setReadMode(false);
         else if (readModeRef.current) setReadText(text);
@@ -719,6 +732,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       unsubscribe();
       unsubscribeNotes();
       unregisterRescue();
+      unregisterShown();
       setFlushEditor(async () => {}, side);
       viewRef.current = null;
       setReadText(null);

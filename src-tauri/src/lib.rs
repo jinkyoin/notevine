@@ -18,6 +18,7 @@ mod mcp;
 mod parse;
 mod paths;
 mod plugins;
+mod print;
 mod rail;
 mod recent;
 mod rewrite;
@@ -222,6 +223,7 @@ pub fn run() {
             ai_api::ai_set_key,
             ai_api::ai_models,
             web::fetch_page,
+            print::print_to_pdf,
             backup::backup_status,
             backup::backup_trust,
             backup::backup_init,
