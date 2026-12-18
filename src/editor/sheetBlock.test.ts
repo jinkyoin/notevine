@@ -498,6 +498,30 @@ describe("where a grid is scrolled", () => {
     expect(sheetSpots(view)).toEqual([{ left: 0, top: 0 }, { left: 70, top: 90 }]);
   });
 
+  // Reported bug: with as many sheets as before, the spots were handed out in order.
+  it("stays with its sheet when one edit removes a sheet and puts in another", () => {
+    const C = `${FENCE}sheet\ne | f\n7 | 8\n${FENCE}`;
+    open(`앞\n\n${A}\n\n글\n\n${B}\n\n끝\n`);
+    scroll(0, 10, 20);
+    scroll(1, 70, 90);
+    const text = view.state.doc.toString();
+    const a = text.indexOf(A);
+    view.dispatch({ changes: [{ from: a, to: a + A.length }, { from: text.indexOf("끝"), insert: `${C}\n\n` }] });
+    ensureSyntaxTree(view.state, view.state.doc.length, 5000);
+    view.dispatch({ selection: { anchor: 0 } });
+    expect(findSheetBlocks(view.state)).toHaveLength(2);
+    expect(sheetSpots(view)).toEqual([{ left: 70, top: 90 }, { left: 0, top: 0 }]);
+  });
+
+  it("is kept in order when the whole text is replaced", () => {
+    open(`앞\n\n${A}\n\n${B}\n`);
+    scroll(0, 10, 20);
+    scroll(1, 70, 90);
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: `새 앞\n\n${A}\n\n${B}\n` } });
+    ensureSyntaxTree(view.state, view.state.doc.length, 5000);
+    expect(sheetSpots(view)).toEqual([{ left: 10, top: 20 }, { left: 70, top: 90 }]);
+  });
+
   it("is given back when the note opens again", () => {
     open(`앞\n\n${A}\n\n${B}\n`);
     scroll(1, 5, 6);

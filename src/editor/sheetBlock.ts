@@ -549,14 +549,18 @@ class SheetWidget extends WidgetType {
  */
 type Sheets = { deco: DecorationSet; spots: SheetSpot[]; from: number[] };
 
-/** The spots for `blocks`. Matched by place when sheets came or went; a longer list is one parsed further. */
+/**
+ * The spots for `blocks`. Matched by place when sheets came or went, also when one took another's turn;
+ * otherwise in order (the text may have been replaced whole). A longer list is one parsed further.
+ */
 function spotsFor(blocks: SheetBlockRange[], tr?: Transaction, old?: Sheets): SheetSpot[] {
   const spots = old?.spots ?? [];
-  if (!old || !tr?.docChanged || blocks.length === old.from.length) {
+  const at = new Map(old && tr?.docChanged ? old.from.map((from, i) => [tr.changes.mapPos(from, 1), spots[i]]) : []);
+  const moved = blocks.some((b, i) => at.has(b.from) && at.get(b.from) !== spots[i]);
+  if (!moved && (!old || !tr?.docChanged || blocks.length === old.from.length)) {
     while (spots.length < blocks.length) spots.push({ left: 0, top: 0 });
     return spots;
   }
-  const at = new Map(old.from.map((from, i) => [tr.changes.mapPos(from, 1), spots[i]]));
   return blocks.map((b) => at.get(b.from) ?? { left: 0, top: 0 });
 }
 
