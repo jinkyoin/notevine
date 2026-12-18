@@ -13,7 +13,7 @@ import { noteTitle } from "../lib/tree";
 import type { SheetSpot } from "../lib/sheetBox";
 import { frontmatterEnd, livePreview, livePreviewTheme } from "../editor/livePreview";
 import { frontmatterFold } from "../editor/frontmatterFold";
-import { flushSheetEdits, restoreSheetSpots, sheetBlock, sheetSpots } from "../editor/sheetBlock";
+import { flushSheetEdits, restoreSheetSpots, sheetBlock, sheetMergeEnv, sheetSpots } from "../editor/sheetBlock";
 import { excelPaste } from "../editor/excelPaste";
 import { attachments, dropFilesOn, linkFor, TREE_DRAG_TYPE } from "../editor/attachments";
 import { noteHighlight } from "../editor/highlight";
@@ -384,6 +384,12 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       }
     });
 
+    /** Whether an answer to a question about this note may still be carried out. */
+    const editable = () => {
+      const s = useApp.getState();
+      return !disposed && !readModeRef.current && !s.confirm && s.vault?.root === root;
+    };
+
     setLoadError(null);
     setSaveState("saved");
     api
@@ -416,6 +422,22 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
               colorSpans,
               frontmatterFold,
               sheetBlock,
+              sheetMergeEnv.of({
+                ask: async (kept, cleared, formulas) => {
+                  const choice = await useApp
+                    .getState()
+                    .askChoice(
+                      tx("합칠 칸 여러 곳에 글이 있습니다"),
+                      tx("맨 위 글만 남기면 \"{0}\"만 남고 나머지 {1}칸의 글은 지워집니다.", kept, cleared) +
+                        (formulas ? " " + tx("모두 이어 붙이면 수식은 지금 계산된 값으로 들어갑니다.") : ""),
+                      tx("모두 이어 붙이기"),
+                      tx("맨 위 글만 남기기"),
+                    );
+                  return choice && (choice === "ok" ? "join" : "top");
+                },
+                allowed: editable,
+                refused: () => toast(tx("그사이 노트가 바뀌어 칸을 합치지 않았습니다. 다시 해 보세요"), "error"),
+              }),
               excelPaste({
                 ask: async (rows, cols) => {
                   const choice = await useApp
@@ -428,10 +450,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
                     );
                   return choice && (choice === "ok" ? "sheet" : "text");
                 },
-                allowed: () => {
-                  const s = useApp.getState();
-                  return !disposed && !readModeRef.current && !s.confirm && s.vault?.root === root;
-                },
+                allowed: editable,
                 refused: () => toast(tx("그사이 노트나 커서 위치가 바뀌어 표를 붙이지 않았습니다. 다시 붙여 넣으세요"), "error"),
               }),
               wikiLinks({

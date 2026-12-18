@@ -2,6 +2,7 @@
 // Only text is taken. The HTML is parsed into a document of its own that is never shown: checked in headless
 // Edge 159, its scripts did not run and its images, styles, links, frames and media made no request.
 import { serializeSheet } from "./sheet";
+import { cellText as sheetText, MERGED } from "./sheetMerge";
 
 /** Excel names itself in its HTML. The Office namespaces are no proof: Word declares them, some Excel copies don't. */
 const EXCEL = 'meta[name="ProgId" i][content="Excel.Sheet" i]';
@@ -25,7 +26,7 @@ export function excelRows(html: string): string[][] | null {
   let width = 0;
   rows.forEach((row, r) =>
     row.forEach((text, c) => {
-      if (text === "") return;
+      if (text === "" || text === MERGED) return;
       height = r + 1;
       width = Math.max(width, c + 1);
     }),
@@ -33,7 +34,10 @@ export function excelRows(html: string): string[][] | null {
   return height * width > 1 ? rows.slice(0, height).map((row) => row.slice(0, width)) : null;
 }
 
-/** A merged cell's text stands at its top left; the other cells it covers are empty. */
+/**
+ * A merged cell's text stands at its top left. Its first column is merged downwards in the sheet too, unless it
+ * starts in the first row, the sheet's heading; the other cells it covers are empty.
+ */
 function readTable(table: HTMLTableElement): string[][] {
   const trs = [...table.rows];
   const rows: string[][] = trs.map(() => []);
@@ -42,7 +46,7 @@ function readTable(table: HTMLTableElement): string[][] {
     for (const td of tr.cells) {
       while (rows[r][c] !== undefined) c++; // covered by a cell merged from above
       const { colSpan, rowSpan } = td;
-      for (let y = r; y < Math.min(r + rowSpan, rows.length); y++) for (let x = c; x < c + colSpan; x++) rows[y][x] = "";
+      for (let y = r; y < Math.min(r + rowSpan, rows.length); y++) for (let x = c; x < c + colSpan; x++) rows[y][x] = r > 0 && y > r && x === c ? MERGED : "";
       rows[r][c] = cellText(td);
       c += colSpan;
     }
@@ -59,7 +63,7 @@ function cellText(td: HTMLTableCellElement): string {
   for (const br of td.querySelectorAll("br")) br.replaceWith(" ");
   const text = (td.textContent ?? "").replace(/[ \t\r\n\f]+/g, " ").replace(/\u00a0/g, " ").trim();
   // Text in Excel (a formula's cell holds its result): the sheet must not calculate it. Marked as Excel does.
-  return text.startsWith("=") ? `'${text}` : text;
+  return text.startsWith("=") ? `'${text}` : sheetText(text);
 }
 
 /** The rows as a ```sheet block, without a line break at the end. */

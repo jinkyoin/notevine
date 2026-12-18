@@ -8,6 +8,23 @@ export type Evaluated =
   | { kind: "number"; value: number }
   | { kind: "error"; error: SheetError };
 
+/** A cell holding only this is one with the cell above it (see sheetMerge.ts). */
+export const MERGED = "{^}";
+export const isMerged = (text: string) => text.trim() === MERGED;
+
+/**
+ * For each cell the row its text stands in: the top row of the merged cell it is part of, its own row otherwise. The
+ * heading and the first row below it are never merged into the row above: MERGED is plain text there.
+ */
+export function mergeTops(rows: string[][]): number[][] {
+  const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
+  const tops: number[][] = [];
+  rows.forEach((row, r) => {
+    tops.push(Array.from({ length: width }, (_, c) => (r > 1 && isMerged(row[c] ?? "") ? tops[r - 1][c] : r)));
+  });
+  return tops;
+}
+
 const MAX_FORMULA_LENGTH = 1000;
 const MAX_DEPTH = 50;
 
@@ -72,10 +89,14 @@ function mapFormulaRefs(formula: string, map: (row: number, col: number) => { ro
 
 /**
  * The row at 0-based index `at` (header = 0) was deleted: references below it move up one row, references
- * above stay, and a reference to the deleted row becomes #참조 (as in a spreadsheet).
+ * above stay, and a reference to the deleted row becomes #참조 (as in a spreadsheet), unless `stays` gives the row
+ * (counted without the deleted one) where the cell of that column goes on: part of a merged cell.
  */
-export function deleteRowRefs(formula: string, at: number): string {
-  return mapFormulaRefs(formula, (row, col) => (row === at ? null : { row: row > at ? row - 1 : row, col }));
+export function deleteRowRefs(formula: string, at: number, stays: (col: number) => number | null = () => null): string {
+  return mapFormulaRefs(formula, (row, col) => {
+    const next = row === at ? stays(col) : row > at ? row - 1 : row;
+    return next === null ? null : { row: next, col };
+  });
 }
 
 /** The column at 0-based index `at` was deleted: references right of it move left, a reference to it becomes #참조. */
@@ -126,10 +147,11 @@ function tokenize(src: string): Token[] {
   return out;
 }
 
-/** Evaluates every cell of rows[r][c] (row 0 = header). Same shape as the input, ragged rows padded to the widest row. Each cell is computed once. */
+/** Evaluates every cell of rows[r][c] (row 0 = header). Same shape as the input, ragged rows padded to the widest row. Each cell is computed once. A cell merged into the one above is empty; a reference to it gives the value shown there. */
 export function evaluateSheet(rows: string[][]): Evaluated[][] {
   const width = rows.reduce((w, r) => Math.max(w, r.length), 0);
   const grid = rows.map((r) => Array.from({ length: width }, (_, c) => r[c] ?? ""));
+  const tops = mergeTops(rows);
   const memo: (Evaluated | "visiting" | undefined)[][] = grid.map((r) => r.map(() => undefined));
 
   const cellValue = (row: number, col: number): Evaluated => {
@@ -137,7 +159,7 @@ export function evaluateSheet(rows: string[][]): Evaluated[][] {
     if (cached === "visiting") return { kind: "error", error: "#순환" };
     if (cached) return cached;
     memo[row][col] = "visiting";
-    const result = compute(grid[row][col]);
+    const result: Evaluated = tops[row][col] === row ? compute(grid[row][col]) : { kind: "empty" };
     memo[row][col] = result;
     return result;
   };
@@ -159,7 +181,7 @@ export function evaluateSheet(rows: string[][]): Evaluated[][] {
   const refValue = (ref: string): number => {
     const p = parseRef(ref);
     if (!p || p.row >= grid.length || p.col >= width) throw new SheetFail("#참조");
-    const v = cellValue(p.row, p.col);
+    const v = cellValue(tops[p.row][p.col], p.col);
     if (v.kind === "error") throw new SheetFail(v.error);
     if (v.kind === "text") throw new SheetFail("#글자");
     return v.kind === "number" ? v.value : 0;

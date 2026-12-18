@@ -63,7 +63,7 @@ describe("excelRows: shape of the table", () => {
     expect(bodyRows(excelSheetBlock(rows!))).toEqual(rows);
   });
 
-  it("puts a merged cell's text in its top left cell and leaves the rest empty", () => {
+  it("keeps cells merged downwards merged; a merged cell's text stands in its top left cell", () => {
     const rows = rowsOf(
       "<tr><td colspan=2>넓은 칸</td><td>다</td></tr>",
       "<tr><td rowspan=2>긴 칸</td><td>1</td><td>2</td></tr>",
@@ -74,10 +74,30 @@ describe("excelRows: shape of the table", () => {
     expect(rows).toEqual([
       ["넓은 칸", "", "다"],
       ["긴 칸", "1", "2"],
-      ["", "3", "4"],
+      ["{^}", "3", "4"],
       ["a", "큰 칸", ""],
-      ["b", "", ""],
+      ["b", "{^}", ""],
     ]);
+  });
+
+  it("doesn't merge the heading with what is below it, as a sheet can't", () => {
+    expect(rowsOf("<tr><td rowspan=3>부서</td><td>값</td></tr>", tr("1"), tr("2"))).toEqual([
+      ["부서", "값"],
+      ["", "1"],
+      ["", "2"],
+    ]);
+  });
+
+  it("drops empty rows at the end, also those a merged cell reaches into", () => {
+    expect(rowsOf(tr("가", "나"), "<tr><td rowspan=3>긴</td><td>1</td></tr>", tr("2"), tr(""))).toEqual([
+      ["가", "나"],
+      ["긴", "1"],
+      ["{^}", "2"],
+    ]);
+  });
+
+  it("marks a cell whose text is the merge mark itself as text", () => {
+    expect(cell("{^}")).toBe("'{^}");
   });
 
   it("keeps hidden rows, as Excel copies them", () => {

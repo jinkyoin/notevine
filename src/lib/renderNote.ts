@@ -7,6 +7,7 @@ import { tx } from "../i18n";
 import { calloutHead } from "./callout";
 import { computeTotals, displayCell, formatNumber, parseSheet } from "./sheet";
 import { evaluateSheet } from "./sheetFormula";
+import { mergeEnd, mergeTops } from "./sheetMerge";
 import { VIDEO_FILE, youtubeId, youtubeStart } from "./video";
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
@@ -221,18 +222,20 @@ function renderSheetHtml(body: string): string | false {
   const rows = parseSheet(body);
   if (rows.length === 0) return false;
   const grid = evaluateSheet(rows);
-  const cell = (tag: "th" | "td", cls: string, text: string) =>
-    `<${tag}${cls ? ` class="${cls}"` : ""}>${esc(text)}</${tag}>`;
+  const tops = mergeTops(rows);
+  const cell = (tag: "th" | "td", cls: string, text: string, span = 1) =>
+    `<${tag}${cls ? ` class="${cls}"` : ""}${span > 1 ? ` rowspan="${span}"` : ""}>${esc(text)}</${tag}>`;
   const line = (r: number) =>
     "<tr>" +
     grid[r]
       .map((e, c) => {
+        if (tops[r][c] !== r) return ""; // part of the merged cell above
         const raw = rows[r][c] ?? "";
         const text = raw.startsWith("=") ? displayCell(e) : raw;
         // sheet-title, sheet-first: what stays in place when a large sheet scrolls (App.css).
         if (r === 0) return cell("th", c ? "sheet-title" : "sheet-title sheet-first", text);
         const cls = e.kind === "number" ? "num" : e.kind === "error" ? "err" : "";
-        return cell("td", c ? cls : `${cls} sheet-first`.trim(), text);
+        return cell("td", c ? cls : `${cls} sheet-first`.trim(), text, mergeEnd(tops, r, c) - r + 1);
       })
       .join("") +
     "</tr>";
