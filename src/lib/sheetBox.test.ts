@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // jsdom has no layout: sizes are given here. How it looks was checked in headless Edge.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { pinSheet, pinSheets, revealCell, type SheetSpot } from "./sheetBox";
+import { pinSheet, pinSheets, placeTall, revealCell, type SheetSpot } from "./sheetBox";
 
 let resized: (() => void)[];
 beforeEach(() => {
@@ -96,7 +96,7 @@ describe("where a sheet is scrolled", () => {
 
 describe("revealCell", () => {
   /** Puts cell (r, c) at `x`, `y` on the page, as if scrolled there. */
-  const reveal = (r: number, c: number, x: number, y: number) => {
+  const reveal = (r: number, c: number, x: number, y: number, first = c === 0) => {
     const box = sheet(2000, 2000);
     shown(box);
     box.style.scrollPadding = "30px 0px 0px 80px"; // jsdom splits the shorthand only when set like this
@@ -104,6 +104,7 @@ describe("revealCell", () => {
     Object.defineProperty(box.style, "scrollPaddingLeft", { value: "80px" });
     box.scrollLeft = box.scrollTop = 500;
     const cell = box.querySelectorAll("tr")[r].cells[c];
+    if (first) cell.classList.add("sheet-first");
     set(cell, rect(x, y, 100, 30));
     revealCell(box, cell);
     return [box.scrollLeft - 500, box.scrollTop - 500];
@@ -114,5 +115,44 @@ describe("revealCell", () => {
   it("leaves the direction a cell is pinned in alone", () => {
     expect(reveal(3, 0, 0, 10)).toEqual([0, -20]);
     expect(reveal(0, 2, 20, 0)).toEqual([-60, 0]);
+  });
+  it("doesn't take the second column for the first where a merged cell covers that one", () =>
+    expect(reveal(3, 0, 20, 100, false)).toEqual([-60, 0]));
+});
+
+describe("placeTall", () => {
+  /** A merged cell `high`, in a box of 300 whose pinned heading takes 60. */
+  const placed = (high: number) => {
+    const box = sheet(400, 2000, 80, 30, true);
+    Object.defineProperty(box.style, "scrollPaddingTop", { value: "60px" });
+    const td = box.querySelectorAll("tr")[2].cells[1];
+    td.classList.add("cm-sheet-merged");
+    td.append(document.createElement("input"));
+    set(td, rect(0, 0, 100, high));
+    placeTall(box);
+    return { box, td, input: td.firstElementChild as HTMLElement };
+  };
+  it("has the text of a merged cell too high for the box follow along, under the heading", () => {
+    const { td, input } = placed(241);
+    expect([td.classList.contains("tall"), input.style.top]).toEqual([true, "60px"]);
+  });
+  it("leaves one that fits alone, also when it was too high before", () => {
+    expect(placed(240).td.classList.contains("tall")).toBe(false);
+    const { box, td, input } = placed(500);
+    set(box, { clientHeight: 800 });
+    placeTall(box);
+    expect([td.classList.contains("tall"), input.style.top]).toEqual([false, ""]);
+  });
+  it("waits while the box is hidden", () => {
+    const { box, td } = placed(500);
+    set(box, { clientHeight: 0 });
+    placeTall(box);
+    expect(td.classList.contains("tall")).toBe(true);
+  });
+  it("is done as the box changes size", () => {
+    const { box, td } = placed(500);
+    td.classList.remove("tall");
+    shown(box);
+    expect(td.classList.contains("tall")).toBe(true);
   });
 });

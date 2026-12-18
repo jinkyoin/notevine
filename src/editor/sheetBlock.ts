@@ -2,13 +2,13 @@
 // When the cursor is inside the block the raw text is shown for editing (same pattern as frontmatterFold).
 // Cells write to the note only when a cell is left (blur, Enter, Tab) and its content actually changed;
 // while typing (and never during IME composition) only the grid's own results and totals update.
-import { type EditorState, type Extension, type Range, StateField, type Transaction, type TransactionSpec } from "@codemirror/state";
+import { type EditorState, type Extension, Facet, type Range, StateField, type Transaction, type TransactionSpec } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import { computeTotals, displayCell, formatNumber, parseSheet, serializeSheet } from "../lib/sheet";
-import { columnLetters, deleteColumnRefs, deleteRowRefs, evaluateSheet, shiftFormulaRows, type Evaluated } from "../lib/sheetFormula";
-
-import { pinSheet, placePinned, revealCell, type SheetSpot } from "../lib/sheetBox";
+import { columnLetters, deleteColumnRefs, evaluateSheet, shiftFormulaRows, type Evaluated } from "../lib/sheetFormula";
+import { cellText, deleteRow, mergeCells, mergeEnd, mergeQuestion, mergeRange, mergeTops, unmergeCells } from "../lib/sheetMerge";
+import { pinSheet, placePinned, placeTall, revealCell, type SheetSpot } from "../lib/sheetBox";
 import { tx } from "../i18n";
 
 export type SheetBlockRange = { from: number; to: number; bodyFrom: number; bodyTo: number };
@@ -55,6 +55,21 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
   return e;
 }
 
+export type MergeAnswer = "join" | "top" | null;
+export interface SheetMergeEnv {
+  /** Asks what to do with the text of several cells to be merged (see mergeQuestion). Null: don't merge. */
+  ask(kept: string, cleared: number, formulas: boolean): Promise<MergeAnswer>;
+  /** Whether this editor's note is still the one being edited, with nothing in front of it. */
+  allowed(): boolean;
+  /** Tells that the cells were not merged, although the user chose how. */
+  refused(): void;
+}
+/** Without it, cells are merged only when no text is at stake. */
+export const sheetMergeEnv = Facet.define<SheetMergeEnv, SheetMergeEnv | undefined>({ combine: (v) => v[0] });
+
+/** About the height of a cell of one row, in px. */
+const LINE = 28;
+
 type Focus = { r: number; c: number; start: number | null; end: number | null };
 
 /** The grid's DOM and the working copy of its rows. One per widget DOM. */
@@ -66,10 +81,21 @@ class SheetGrid {
   private baseLen: number[] = [];
   /** The rows as last read from the document. */
   private base: string[][] = [];
-  private inputs: HTMLInputElement[][] = [];
+  /** Null where a merged cell covers the place. */
+  private inputs: (HTMLInputElement | null)[][] = [];
+  /** See mergeTops. Merged cells come and go only with a redraw. */
+  private tops: number[][] = [];
   /** Scrolls a large grid; the buttons stand outside it, always in reach. */
   private box = el("div", "sheet-box");
   private table = el("table", "cm-sheet-grid");
+  private mergeBtn = el("button", "cm-sheet-btn");
+  /** The cell with the focus. */
+  private at: { r: number; c: number } | null = null;
+  /** Cells picked to be merged: from the one with the focus to row `to` of its column. */
+  private pickTo: number | null = null;
+  /** Where the mouse went down, while it may go on to pick cells. */
+  private drag: { r: number; c: number } | null = null;
+  private asking = false;
   private dirty = false;
   private composing = false;
   private commitAfterComposition = false;
@@ -87,7 +113,9 @@ class SheetGrid {
     const raw = el("button", "cm-sheet-btn", tx("원문 편집"));
     raw.type = "button";
     raw.dataset.act = "raw";
-    bar.append(raw);
+    this.mergeBtn.type = "button";
+    this.mergeBtn.dataset.act = "merge";
+    bar.append(this.mergeBtn, raw);
     const add = el("button", "cm-sheet-btn cm-sheet-add", "+");
     add.type = "button";
     add.dataset.act = "addrow";
@@ -123,6 +151,7 @@ class SheetGrid {
   }
 
   private setCell(r: number, c: number, value: string) {
+    value = cellText(value);
     const row = this.rows[r];
     if (c >= row.length) {
       if (value === "") return;
@@ -141,6 +170,7 @@ class SheetGrid {
   private render(focus?: Focus) {
     const width = this.width();
     const ev = evaluateSheet(this.rows);
+    this.tops = mergeTops(this.rows);
     const delTitle = tx("지운 행·열을 가리키던 수식은 #참조가 됩니다");
     const head = el("tr");
     // sheet-…: what stays in place when a large grid scrolls (App.css).
@@ -161,8 +191,12 @@ class SheetGrid {
       const num = el("th", `cm-sheet-rownum sheet-num${r ? "" : " sheet-title"}`, String(r + 1));
       if (this.rows.length > 1) num.append(this.button("×", "delrow", delTitle, r));
       tr.append(num);
-      const cells: HTMLInputElement[] = [];
+      const cells: (HTMLInputElement | null)[] = [];
       for (let c = 0; c < width; c++) {
+        if (this.tops[r][c] !== r) {
+          cells.push(null);
+          continue;
+        }
         const input = el("input", "cm-sheet-cell");
         input.type = "text";
         input.spellcheck = false;
@@ -171,6 +205,11 @@ class SheetGrid {
         input.value = this.display(r, c, ev);
         this.mark(input, r, c, ev);
         const td = el("td", [r ? "" : "sheet-title", c ? "" : "sheet-first"].join(" ").trim());
+        const span = mergeEnd(this.tops, r, c) - r + 1;
+        if (span > 1) {
+          td.rowSpan = span;
+          td.classList.add("cm-sheet-merged");
+        }
         td.append(input);
         tr.append(td);
         cells.push(input);
@@ -182,8 +221,12 @@ class SheetGrid {
     const { scrollLeft, scrollTop } = this.box;
     this.table.replaceChildren(thead, tbody);
     placePinned(this.box);
+    placeTall(this.box);
     this.box.scrollLeft = scrollLeft;
     this.box.scrollTop = scrollTop;
+    this.pickTo = null;
+    if (this.at && !this.dom.contains(document.activeElement)) this.at = null; // it went with the old cells
+    this.showPick();
     if (focus) this.focusCell(focus.r, focus.c, focus.start, focus.end);
   }
 
@@ -224,6 +267,7 @@ class SheetGrid {
     const active = document.activeElement;
     this.inputs.forEach((cells, r) =>
       cells.forEach((input, c) => {
+        if (!input) return;
         if (input !== active) {
           const v = this.display(r, c, ev);
           if (input.value !== v) input.value = v;
@@ -237,7 +281,7 @@ class SheetGrid {
   }
 
   private focusCell(r: number, c: number, start: number | null = null, end: number | null = null) {
-    const input = this.inputs[r]?.[c];
+    const input = this.inputs[this.tops[r]?.[c] ?? r]?.[c];
     if (!input) return;
     input.focus({ preventScroll: true });
     this.reveal(input);
@@ -254,9 +298,12 @@ class SheetGrid {
     // The title and format bar pinned over the note, as for the cursor (see Editor.tsx).
     const covered = this.view.state.facet(EditorView.scrollMargins).reduce((top, f) => Math.max(top, f(this.view)?.top ?? 0), 0);
     const at = input.getBoundingClientRect();
-    const top = page.getBoundingClientRect().top;
-    if (at.top < top + covered) page.scrollTop -= top + covered - at.top;
-    else if (at.bottom > top + page.clientHeight) page.scrollTop += at.bottom - top - page.clientHeight;
+    const top = page.getBoundingClientRect().top + covered;
+    const bottom = top + page.clientHeight - covered;
+    // A merged cell may fit its box but not a low window: then only the line of its text, in the middle.
+    const spare = at.height > bottom - top ? (at.height - LINE) / 2 : 0;
+    if (at.top + spare < top) page.scrollTop -= top - at.top - spare;
+    else if (at.bottom - spare > bottom) page.scrollTop += at.bottom - spare - bottom;
   }
 
   /** The block's start in the document, while the widget is on screen. */
@@ -362,6 +409,64 @@ class SheetGrid {
     );
   }
 
+  /** The rows to merge, of the column with the focus. */
+  private picked(): [from: number, to: number] | null {
+    return this.at && this.pickTo !== null ? mergeRange(this.rows, this.at.c, this.at.r, this.pickTo) : null;
+  }
+
+  private setPick(to: number | null) {
+    if (to === this.pickTo) return;
+    this.pickTo = to;
+    this.showPick();
+  }
+
+  /** Marks the picked cells, and has the button say what it would do: shown only while a cell has the focus. */
+  private showPick() {
+    const { at, mergeBtn } = this;
+    const range = this.picked();
+    for (const td of this.table.querySelectorAll(".cm-sheet-picked")) td.classList.remove("cm-sheet-picked");
+    if (at && range) for (let r = range[0]; r <= range[1]; r++) this.inputs[r]?.[at.c]?.parentElement!.classList.add("cm-sheet-picked");
+    mergeBtn.hidden = !at;
+    const split = !range && !!at && this.isMergedCell(at.r, at.c);
+    mergeBtn.textContent = split ? tx("칸 나누기") : tx("칸 합치기");
+    mergeBtn.setAttribute("aria-disabled", String(!range && !split));
+    mergeBtn.title = range || split ? "" : tx("같은 열의 칸을 위아래로 끌어 고른 뒤 누르세요");
+  }
+
+  private isMergedCell(r: number, c: number) {
+    return this.tops[r]?.[c] !== undefined && mergeEnd(this.tops, r, c) > this.tops[r][c];
+  }
+
+  /** The button: merges the picked cells, or splits the merged one with the focus. */
+  private async mergeOrSplit() {
+    if (!this.at || this.composing || this.asking) return;
+    const { r, c } = this.at;
+    const range = this.picked();
+    if (!range) {
+      if (this.isMergedCell(r, c)) this.change(() => (this.rows = unmergeCells(this.rows, c, r)), { r, c });
+      return;
+    }
+    const [from, to] = range;
+    const merge = (text: "join" | "top") => this.change(() => (this.rows = mergeCells(this.rows, c, from, to, text)), { r: from, c });
+    const question = mergeQuestion(this.rows, c, from, to);
+    if (!question) return merge("top");
+    const env = this.view.state.facet(sheetMergeEnv);
+    if (!env) return;
+    this.commit(); // what was typed: the note must not change on its own while asking
+    const { doc } = this.view.state;
+    const { pickTo } = this;
+    this.asking = true;
+    const answer = await env.ask(question.kept, question.cleared, question.formulas).finally(() => (this.asking = false));
+    const same = this.dom.isConnected && env.allowed() && !this.view.state.readOnly && this.view.state.doc.eq(doc);
+    if (!same) {
+      if (answer) env.refused();
+      return;
+    }
+    if (answer) return merge(answer);
+    this.focusCell(r, c);
+    this.setPick(pickTo);
+  }
+
   private act(act: string, i: number) {
     if (act === "raw") {
       this.commit();
@@ -370,6 +475,8 @@ class SheetGrid {
       const at = this.view.state.doc.lineAt(pos).to;
       this.view.dispatch({ selection: { anchor: at }, scrollIntoView: true });
       this.view.focus();
+    } else if (act === "merge") {
+      void this.mergeOrSplit();
     } else if (act === "addrow") {
       this.addRow(0);
     } else if (act === "addcol") {
@@ -381,10 +488,9 @@ class SheetGrid {
       this.box.scrollLeft = this.box.scrollWidth; // the new column, and "+" for the next
     } else if (act === "delrow" && this.rows.length > 1) {
       this.change(() => {
-        this.rows.splice(i, 1);
-        this.baseLen.splice(i, 1);
         // Formulas keep pointing at the same cells: rows below move up (`=B4` → `=B3`), the deleted row is #참조.
-        this.mapFormulas((f) => deleteRowRefs(f, i));
+        this.rows = deleteRow(this.rows, i);
+        this.baseLen.splice(i, 1);
       });
     } else if (act === "delcol" && this.width() > 1) {
       this.change(() => {
@@ -415,32 +521,56 @@ class SheetGrid {
     }
     const last = this.rows.length - 1;
     const width = this.width();
+    const up = e.key === "ArrowUp";
+    if (e.shiftKey && r > 0 && (up || e.key === "ArrowDown")) {
+      // Picks cells up or down the column, a merged one as one.
+      e.preventDefault();
+      const edge = this.pickTo ?? r;
+      const next = up ? this.tops[edge][c] - 1 : mergeEnd(this.tops, edge, c) + 1;
+      if (next < 1 || next > last) return;
+      this.setPick(this.tops[next][c] === r ? null : next);
+      const input = this.inputs[this.tops[next][c]]?.[c];
+      if (input) this.reveal(input);
+      return;
+    }
+    if (e.key !== "Shift" && this.pickTo !== null) {
+      this.setPick(null);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+    }
+    const end = mergeEnd(this.tops, r, c);
     if (e.key === "Tab") {
       e.preventDefault();
       this.commit();
-      if (e.shiftKey) {
-        if (c > 0) this.focusCell(r, c - 1);
-        else if (r > 0) this.focusCell(r - 1, width - 1);
-      } else if (c + 1 < width) this.focusCell(r, c + 1);
-      else if (r < last) this.focusCell(r + 1, 0);
-      else this.addRow(0);
+      // Cell by cell, row by row, past those a merged cell covers: their top one would lead round in a circle.
+      const step = e.shiftKey ? -1 : 1;
+      let n = r * width + c + step;
+      const cells = this.rows.length * width;
+      while (n >= 0 && n < cells && !this.inputs[Math.floor(n / width)][n % width]) n += step;
+      if (n >= cells) this.addRow(0);
+      else if (n >= 0) this.focusCell(Math.floor(n / width), n % width);
     } else if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       this.commit();
-      if (r < last) this.focusCell(r + 1, c);
+      if (end < last) this.focusCell(end + 1, c);
       else this.addRow(c);
-    } else if (e.key === "ArrowUp" && r > 0) {
+    } else if (up && r > 0) {
       e.preventDefault();
       this.focusCell(r - 1, c);
-    } else if (e.key === "ArrowDown" && r < last) {
+    } else if (e.key === "ArrowDown" && end < last) {
       e.preventDefault();
-      this.focusCell(r + 1, c);
+      this.focusCell(end + 1, c);
     }
   }
 
   private listen() {
     const cellOf = (t: EventTarget | null) =>
       t instanceof HTMLInputElement && t.dataset.r !== undefined ? { input: t, r: Number(t.dataset.r), c: Number(t.dataset.c) } : null;
+    /** The input of a merged cell higher than the box, which fills only a line of it (see placeTall). */
+    const besideText = (t: EventTarget | null) => (t instanceof HTMLElement && t.matches("td.tall") ? t.querySelector("input") : null);
     const d = this.dom;
     d.addEventListener("focusin", (e) => {
       const cell = cellOf(e.target);
@@ -448,9 +578,17 @@ class SheetGrid {
       this.locate();
       const raw = this.rows[cell.r]?.[cell.c] ?? "";
       if (cell.input.value !== raw) cell.input.value = raw; // a formula shows itself while focused
+      this.at = { r: cell.r, c: cell.c };
+      this.pickTo = null;
+      this.showPick();
     });
     d.addEventListener("focusout", (e) => {
       const cell = cellOf(e.target);
+      if (cell && !this.asking) {
+        this.at = null;
+        this.pickTo = null;
+        this.showPick();
+      }
       if (!cell || !this.dom.contains(cell.input) || !this.rows[cell.r]) return; // the row was deleted under the focus
       cell.input.value = this.display(cell.r, cell.c, evaluateSheet(this.rows));
       if (this.composing) this.commitAfterComposition = true;
@@ -460,6 +598,7 @@ class SheetGrid {
     d.addEventListener("input", (e) => {
       const cell = cellOf(e.target);
       if (!cell) return;
+      this.setPick(null);
       this.setCell(cell.r, cell.c, cell.input.value);
       this.refresh();
     });
@@ -485,10 +624,44 @@ class SheetGrid {
     // Buttons: keep the focus in the cell being edited; act on click.
     d.addEventListener("mousedown", (e) => {
       if ((e.target as HTMLElement).closest("button")) e.preventDefault();
+      this.drag = null;
+      const input = besideText(e.target);
+      const cell = cellOf(input ?? e.target);
+      if (!cell || e.button !== 0 || cell.r === 0) return;
+      if (input) e.preventDefault(); // it would take the focus away
+      const { at } = this;
+      const here = at?.r === cell.r && at.c === cell.c;
+      if (e.shiftKey && at && at.c === cell.c && at.r > 0 && !here && !this.composing) {
+        e.preventDefault(); // the focus stays where the picking began
+        this.setPick(cell.r);
+        return;
+      }
+      if (input && !(e.shiftKey && here)) {
+        // Scrolled to on click: now, the mouse would be over another cell, and seem to pick it.
+        input.focus({ preventScroll: true });
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+      if (e.shiftKey) return;
+      this.setPick(null);
+      this.drag = { r: cell.r, c: cell.c };
+    });
+    d.addEventListener("mousemove", (e) => {
+      if (!(e.buttons & 1)) this.drag = null;
+      const { drag, at } = this;
+      if (!drag || !at || at.r !== drag.r || at.c !== drag.c || this.composing) return;
+      const r = (e.target as HTMLElement).closest("tr")?.querySelector<HTMLInputElement>("input.cm-sheet-cell")?.dataset.r;
+      if (!r || r === "0") return; // the heading, the letters or the totals
+      const to = Number(r);
+      const input = this.inputs[drag.r]?.[drag.c];
+      this.setPick(to >= drag.r && to <= mergeEnd(this.tops, drag.r, drag.c) ? null : to);
+      // The drag also selects text of the cell it began in: typing would replace that.
+      if (input && this.pickTo !== null) input.setSelectionRange(input.value.length, input.value.length);
     });
     d.addEventListener("click", (e) => {
       const b = (e.target as HTMLElement).closest("button");
       if (b?.dataset.act) this.act(b.dataset.act, Number(b.dataset.i ?? -1));
+      const input = besideText(e.target);
+      if (input && input === document.activeElement && this.pickTo === null) this.reveal(input);
     });
   }
 }

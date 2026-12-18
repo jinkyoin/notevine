@@ -43,6 +43,23 @@ function measure(box: HTMLElement) {
   const top = head ? sum(heights) : rows.length > 1 ? heights[0] : 0;
   const left = col ? sum(widths) : rows.length > 1 ? widths[0] : 0;
   box.style.scrollPadding = `${Math.ceil(top)}px 0 0 ${Math.ceil(left)}px`;
+  placeTall(box);
+}
+
+/**
+ * In the editor's grid, a merged cell higher than the room under the heading would have its text, in the middle,
+ * out of sight. Its input is one line high instead (.tall in App.css) and stays under the heading as the box scrolls.
+ */
+export function placeTall(box: HTMLElement) {
+  const cells = [...box.querySelectorAll<HTMLElement>("td.cm-sheet-merged")];
+  if (!cells.length || !box.clientHeight) return;
+  const { scrollPaddingTop } = box.style;
+  const room = box.clientHeight - (parseFloat(scrollPaddingTop) || 0);
+  const tall = cells.map((td) => td.getBoundingClientRect().height > room); // all read before any change
+  cells.forEach((td, i) => {
+    td.classList.toggle("tall", tall[i]);
+    td.querySelector("input")!.style.top = tall[i] ? scrollPaddingTop : "";
+  });
 }
 
 /** In the editor's grid the heading stands under the letters, the first column beside the numbers. For new cells in `root`. */
@@ -98,7 +115,7 @@ export function pinSheets(root: HTMLElement, spots = new Map<string, SheetSpot>(
 export function revealCell(box: HTMLElement, cell: HTMLElement) {
   const at = cell.getBoundingClientRect();
   const b = box.getBoundingClientRect();
-  const { rows, cols } = pinned(box);
+  const { rows } = pinned(box);
   const tr = cell.closest("tr");
   const td = cell.closest("td");
   // A pinned cell is always in sight that way.
@@ -108,7 +125,8 @@ export function revealCell(box: HTMLElement, cell: HTMLElement) {
     if (at.top < top) box.scrollTop -= top - at.top;
     else if (at.bottom > bottom) box.scrollTop += at.bottom - bottom;
   }
-  if (!(box.classList.contains("pin-col") && td && td.cellIndex < cols.length)) {
+  // By its class: where a merged cell covers the first column, another cell comes first in the row.
+  if (!(box.classList.contains("pin-col") && td?.classList.contains("sheet-first"))) {
     const left = b.left + (parseFloat(box.style.scrollPaddingLeft) || 0);
     const right = b.left + box.clientWidth;
     if (at.left < left) box.scrollLeft -= left - at.left;

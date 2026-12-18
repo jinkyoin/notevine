@@ -4147,6 +4147,41 @@ select {
 .cm-sheet-cell:focus {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
+/* Merged cells: the input fills the whole cell. The height only lets its 100% count; the cell is as high as its rows. */
+.cm-sheet-grid .cm-sheet-merged {
+  height: 1px;
+}
+.cm-sheet-merged .cm-sheet-cell {
+  display: block;
+  box-sizing: border-box;
+  height: 100%;
+}
+/* One higher than its box: the text stays in sight as the box scrolls. Where: set on the input (placeTall). */
+.cm-sheet-grid .tall {
+  vertical-align: top;
+  cursor: text;
+}
+.cm-sheet-grid .tall .cm-sheet-cell {
+  position: sticky;
+  height: auto;
+}
+.cm-sheet-grid .tall:focus-within {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.cm-sheet-grid .tall .cm-sheet-cell:focus {
+  box-shadow: none;
+}
+/* Cells picked to be merged. The text the drag began in is not shown as selected. */
+.cm-sheet-grid .cm-sheet-picked {
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg));
+}
+.cm-sheet-picked .cm-sheet-cell::selection {
+  background: transparent;
+}
+.cm-sheet-btn[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: default;
+}
 .cm-sheet-cell.num {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -4211,7 +4246,8 @@ select {
   border: 0 solid var(--border);
   border-width: 0 1px 1px 0;
 }
-.sheet-box > table tr > :first-child {
+.sheet-box > .cm-sheet-grid tr > :first-child,
+.sheet-box > .sheet-block .sheet-first {
   border-left-width: 1px;
 }
 .sheet-box > table thead th {
