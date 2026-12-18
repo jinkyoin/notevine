@@ -2605,6 +2605,7 @@ dependencies = [
  "trash",
  "unicode-normalization",
  "ureq",
+ "webview2-com",
  "windows",
  "windows-future",
  "yaml-rust2",

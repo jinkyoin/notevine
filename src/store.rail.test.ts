@@ -10,6 +10,7 @@ import { EditorState } from "@codemirror/state";
 import { switchGuard } from "./editor/switchGuard";
 import { samePath } from "./lib/rail";
 import { clearSnapshots } from "./lib/vaultMemory";
+import { holdVault, vaultClosing } from "./lib/vaultHold";
 
 const note = (path: string): TreeNode => ({ name: path, path, kind: "note", mtime: 0 });
 const info = (root: string): VaultInfo => ({
@@ -284,6 +285,47 @@ describe("note folder rail in the store", () => {
     await s.closeRailVault();
     expect(root()).toBeNull();
     expect(rail?.entries).toEqual([]);
+  });
+
+  it("does not switch or close the shown folder while a PDF export or print holds it (FR-EXP-01)", async () => {
+    const s = useApp.getState();
+    await s.openVault("D:/a");
+    await s.switchVault("D:/b");
+    const release = holdVault("PDF를 만드는 중입니다");
+    expect(await s.switchVault("D:/a")).toBe(false);
+    await s.closeRailVault();
+    await s.closeVault();
+    expect(root()).toBe("D:/b");
+    expect(backendOpen).toBe("D:/b");
+    expect(railPaths()).toEqual(["D:/a", "D:/b"]);
+    expect(useApp.getState().switching).toBeNull();
+    expect(useApp.getState().toasts.map((t) => t.message)).toContain("PDF를 만드는 중입니다");
+    release();
+    expect(await s.switchVault("D:/a")).toBe(true);
+  });
+
+  it("a close waiting on its save question keeps a PDF export from starting, and ends it after (FR-EXP-01)", async () => {
+    const s = useApp.getState();
+    await s.openVault("D:/a");
+    await s.switchVault("D:/b");
+    for (const close of [() => s.closeVault(), () => s.closeRailVault()]) {
+      let answer!: (ok: boolean) => void;
+      useApp.setState({ flushOrAsk: () => new Promise<boolean>((r) => (answer = r)) });
+      const closing = close();
+      await Promise.resolve();
+      // The window a PDF job could have slipped into: it sees the close and does not start.
+      expect(vaultClosing()).toBe(true);
+      answer(false); // cancelled: nothing closed
+      await closing;
+      expect(vaultClosing()).toBe(false);
+      expect(root()).toBe("D:/b");
+      expect(railPaths()).toEqual(["D:/a", "D:/b"]);
+    }
+    useApp.setState({ flushOrAsk: async () => true });
+    await s.closeRailVault();
+    expect(vaultClosing()).toBe(false);
+    expect(root()).toBe("D:/a");
+    expect(railPaths()).toEqual(["D:/a"]);
   });
 
   it("closing a folder not on screen only takes it off the rail", async () => {

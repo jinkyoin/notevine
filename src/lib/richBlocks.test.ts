@@ -75,3 +75,26 @@ describe("drawRichBlocks mermaid", () => {
     expect(block.querySelector("code")?.textContent).toBe("graph TD\n  A --> B");
   }, SLOW);
 });
+
+describe("drawRichBlocks theme", () => {
+  const drawnWith = async (inPrint: boolean) => {
+    const init = vi.spyOn(mermaid, "initialize");
+    vi.spyOn(mermaid, "render").mockResolvedValue({ svg: "<svg></svg>" } as Awaited<ReturnType<typeof mermaid.render>>);
+    const root = mermaidBlock("graph TD\n  A --> B");
+    if (inPrint) {
+      const box = Object.assign(document.createElement("div"), { className: "nv-print" });
+      document.body.append(box);
+      box.append(root);
+    }
+    await drawRichBlocks(root, () => true);
+    return init.mock.calls[init.mock.calls.length - 1]?.[0]?.theme;
+  };
+
+  afterEach(() => delete document.documentElement.dataset.theme);
+
+  it("draws diagrams dark on a dark screen, but light in the print box (FR-EXP-01)", async () => {
+    document.documentElement.dataset.theme = "dark";
+    expect(await drawnWith(false)).toBe("dark");
+    expect(await drawnWith(true)).toBe("default");
+  }, SLOW);
+});

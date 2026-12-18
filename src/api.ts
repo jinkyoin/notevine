@@ -462,6 +462,8 @@ export const api = {
   railSetActive: (path: string) => invoke<void>("rail_set_active", { path }),
   listTree: () => invoke<TreeNode[]>("list_tree"),
   readNote: (path: string) => invoke<string>("read_note", { path }),
+  /** FR-EXP-01: the window as printed (src/lib/printNote.css), saved as an A4 PDF at `path` (absolute, *.pdf). */
+  printToPdf: (path: string) => invoke<void>("print_to_pdf", { path }),
   writeNote: (path: string, content: string, force = false) =>
     invoke<SaveOutcome>("write_note", { path, content, force }),
   getWorkspace: () => invoke<{ open_path: string | null; tabs?: string[] }>("get_workspace"),

@@ -4,7 +4,9 @@
 
 let mermaidSeq = 0;
 
-function isDark(): boolean {
+function isDark(root?: HTMLElement): boolean {
+  // A note being printed or saved as PDF is on white paper, whatever the screen shows.
+  if (root?.closest(".nv-print")) return false;
   const t = document.documentElement.dataset.theme;
   if (t === "dark") return true;
   if (t === "light") return false;
@@ -21,13 +23,13 @@ async function drawMath(els: HTMLElement[], live: () => boolean) {
   }
 }
 
-async function drawMermaid(els: HTMLElement[], live: () => boolean) {
+async function drawMermaid(els: HTMLElement[], live: () => boolean, dark: boolean) {
   const { default: mermaid } = await import("mermaid");
   if (!live()) return;
   // "strict" sanitizes labels and turns off click handlers and scripts in diagrams.
   // suppressErrorRendering: without it Mermaid draws its own "Syntax error in text" picture
   // under document.body and leaves it there; we show our own notice instead.
-  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: isDark() ? "dark" : "default", suppressErrorRendering: true });
+  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "default", suppressErrorRendering: true });
   for (const el of els) {
     const id = `nv-mermaid-${++mermaidSeq}`;
     try {
@@ -62,6 +64,6 @@ export async function drawRichBlocks(root: HTMLElement, live: () => boolean): Pr
   const diagrams = [...root.querySelectorAll<HTMLElement>("[data-mermaid]")];
   await Promise.all([
     math.length ? drawMath(math, live).catch(() => {}) : null,
-    diagrams.length ? drawMermaid(diagrams, live).catch(() => {}) : null,
+    diagrams.length ? drawMermaid(diagrams, live, isDark(root)).catch(() => {}) : null,
   ]);
 }

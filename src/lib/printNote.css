@@ -1,0 +1,135 @@
+/* FR-EXP-01·02 PDF로 내보내기·인쇄 (src/lib/printNote.ts). 인쇄용 상자(.nv-print)는 화면에는 보이지 않고,
+   인쇄할 때는 그것만 A4에 나온다. 어두운 화면이어도 종이는 흰 바탕이다. 모양은 App.css의 읽기 모드(.note-view)를 따른다. */
+
+/* Off screen but laid out, so diagrams and formulas are drawn at the paper's width. */
+.nv-print {
+  position: fixed;
+  top: 0;
+  left: -10000px;
+  width: 178mm;
+  visibility: hidden;
+  pointer-events: none;
+  /* The light colors of App.css :root, whatever the theme. */
+  --bg: #ffffff;
+  --bg-sidebar: #f8f8f9;
+  --bg-hover: #f0f0f2;
+  --bg-active: #ece8f6;
+  --text: #1c1c1f;
+  --muted: #73737c;
+  --border: #d9d9de;
+  --accent: #5a3a94;
+  --accent-text: #ffffff;
+  --danger: #c4342b;
+  --danger-bg: #fdecea;
+  color-scheme: light;
+  background: #ffffff;
+  color: var(--text);
+  font-family: var(--font);
+}
+
+@page {
+  size: A4;
+  margin: 18mm 16mm;
+}
+
+@media print {
+  /* Only the box: the app (and anything else under body) is left off the paper. */
+  html.nv-printing,
+  html.nv-printing body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    /* Without it a dark theme paints the page margins dark. */
+    color-scheme: light !important;
+  }
+  html.nv-printing body > :not(.nv-print) {
+    display: none !important;
+  }
+  html.nv-printing .nv-print {
+    position: static;
+    width: auto;
+    visibility: visible;
+    /* Backgrounds of callouts, code and table headings, also when the print window has them off. */
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .nv-print .note-title {
+    font-size: 26px;
+    margin: 0 0 14px;
+    word-break: keep-all;
+    overflow-wrap: anywhere;
+  }
+  .nv-print .note-view {
+    max-width: none;
+    padding: 0;
+  }
+
+  /* Page breaks: rows, pictures, diagrams, formulas and callouts stay whole; a heading stays with what follows. */
+  .nv-print tr,
+  .nv-print img,
+  .nv-print video,
+  .nv-print .mermaid-block,
+  .nv-print .math-block,
+  .nv-print .callout,
+  .nv-print blockquote {
+    break-inside: avoid;
+  }
+  .nv-print h1,
+  .nv-print h2,
+  .nv-print h3,
+  .nv-print h4,
+  .nv-print h5,
+  .nv-print h6 {
+    break-after: avoid;
+    break-inside: avoid;
+  }
+  .nv-print thead {
+    display: table-header-group;
+  }
+  .nv-print img,
+  .nv-print svg,
+  .nv-print video {
+    max-width: 100%;
+    height: auto;
+  }
+
+  /* Code is wrapped, not cut off at the edge. */
+  .nv-print .note-view pre {
+    overflow: visible;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* A table wider than the paper is narrowed (words may wrap) rather than cut off. */
+  .nv-print .note-view table {
+    max-width: 100%;
+  }
+  .nv-print .note-view th,
+  .nv-print .note-view td {
+    overflow-wrap: anywhere;
+  }
+  /* Sheets: the whole sheet, nothing pinned or scrolled. Merged cells keep their rowspan. */
+  .nv-print .note-view .sheet-box {
+    width: auto;
+    max-width: 100%;
+    max-height: none;
+    overflow: visible;
+  }
+  .nv-print .sheet-box * {
+    position: static !important;
+  }
+
+  .nv-print a {
+    color: inherit;
+    text-decoration: underline;
+  }
+  .nv-print .nv-print-video {
+    display: block;
+    color: var(--muted);
+  }
+  .nv-print .block-flash {
+    animation: none;
+    background: none;
+  }
+}

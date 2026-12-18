@@ -384,6 +384,12 @@ function ContextMenu({ menu, onClose, onMove }: { menu: Menu; onClose: () => voi
           : []),
         { label: tx("연결된 프로그램으로 열기"), run: () => void openExternal(node.path) },
       ]);
+      // FR-EXP-01·02: as the read view shows it, without opening the note.
+      if (node.kind === "note")
+        groups.push([
+          { label: tx("PDF로 내보내기…"), run: () => void import("../lib/printNote").then((m) => m.exportNotePdf(node.path)) },
+          { label: tx("인쇄…"), run: () => void import("../lib/printNote").then((m) => m.printNote(node.path)) },
+        ]);
     }
     groups.push([
       { label: tx("이름 변경"), run: () => setEditing({ mode: "rename", path: node.path }) },

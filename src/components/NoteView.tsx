@@ -17,7 +17,7 @@ import { youtubeBox } from "../lib/video";
 const MAX_EMBED_DEPTH = 3;
 
 /** Marks links to notes that don't exist yet. */
-function markLinks(root: HTMLElement, notes: NoteRef[]) {
+export function markLinks(root: HTMLElement, notes: NoteRef[]) {
   root.querySelectorAll<HTMLAnchorElement>("a.wikilink[data-target]").forEach((a) => {
     const t = a.dataset.target!;
     if (!t) return; // [[#제목]]: a heading in this note
@@ -26,23 +26,29 @@ function markLinks(root: HTMLElement, notes: NoteRef[]) {
   });
 }
 
-/** Fills in local images and videos, and YouTube player boxes; `from` is the note their paths are relative to. */
-function fillImages(root: HTMLElement, from: string, live: () => boolean) {
+/**
+ * Fills in local images and videos, and YouTube player boxes; `from` is the note their paths are relative to.
+ * Resolves once every path is looked up (not when the pictures have loaded).
+ */
+export function fillImages(root: HTMLElement, from: string, live: () => boolean): Promise<unknown> {
   root.querySelectorAll<HTMLElement>(".nv-video[data-youtube]").forEach((el) => {
     el.replaceWith(youtubeBox(el.dataset.youtube!, Number(el.dataset.start) || 0, el.dataset.title ?? ""));
   });
-  root.querySelectorAll<HTMLImageElement | HTMLVideoElement>("img[data-embed], video[data-embed]").forEach((img) => {
-    const target = img.dataset.embed!;
-    const rel = img.dataset.md ? Promise.resolve(resolveDest(from, target)) : api.resolveAttachment(target, from);
-    rel
-      .then(async (r) => (r ? convertFileSrc(await api.attachmentPath(r)) : null))
-      .catch(() => null)
-      .then((url) => {
-        if (!live()) return;
-        if (url) img.src = url;
-        else img.replaceWith(Object.assign(document.createElement("span"), { className: "missing", textContent: tx("첨부 없음: {0}", target) }));
-      });
-  });
+  const media = [...root.querySelectorAll<HTMLImageElement | HTMLVideoElement>("img[data-embed], video[data-embed]")];
+  return Promise.all(
+    media.map((img) => {
+      const target = img.dataset.embed!;
+      const rel = img.dataset.md ? Promise.resolve(resolveDest(from, target)) : api.resolveAttachment(target, from);
+      return rel
+        .then(async (r) => (r ? convertFileSrc(await api.attachmentPath(r)) : null))
+        .catch(() => null)
+        .then((url) => {
+          if (!live()) return;
+          if (url) img.src = url;
+          else img.replaceWith(Object.assign(document.createElement("span"), { className: "missing", textContent: tx("첨부 없음: {0}", target) }));
+        });
+    }),
+  );
 }
 
 const embedNote = (text: string) => Object.assign(document.createElement("span"), { className: "note-embed-note", textContent: text });
@@ -51,7 +57,7 @@ const embedNote = (text: string) => Object.assign(document.createElement("span")
  * ![[노트]] / ![[노트#제목]] (FR-LNK-07): puts the note (or that heading's section) under its
  * link, read-only. `chain` holds the embeds we are inside, to stop loops.
  */
-async function fillEmbeds(
+export async function fillEmbeds(
   root: HTMLElement,
   from: string,
   chain: string[],
