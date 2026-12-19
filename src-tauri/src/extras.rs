@@ -253,6 +253,56 @@ pub fn save_attachment(vault: &Vault, name: &str, data: &[u8], folder: &str) -> 
     create_unique(vault, &dir, &name, |f| f.write_all(data))
 }
 
+/// Saves a fetched web picture (FR-ATT-06) like a pasted one, except that the same
+/// picture already in the attachments folder is used instead of a numbered copy.
+pub fn save_web_picture(vault: &Vault, name: &str, data: &[u8], folder: &str) -> AppResult<String> {
+    let dir = attachment_dir(vault, folder)?;
+    let ext = split_ext(name).1.trim_start_matches('.');
+    if let Some(same) = crate::web_image::same_file_in(&vault.abs(&dir)?, data, ext) {
+        return Ok(join_rel(&dir, &same));
+    }
+    save_attachment(vault, name, data, folder)
+}
+
+const VAULT_CHANGED: &str = "노트 폴더가 바뀌어 그림을 받지 않았습니다";
+
+/// The web picture command (FR-ATT-06) without Tauri: `expected_root` is the note folder
+/// the user chose in (as `VaultInfo::root` shows it). Checked before fetching and again
+/// when saving, so a picture is never put into a note folder opened in between.
+pub fn fetch_web_image_into(
+    vault: &Mutex<Option<Vault>>,
+    expected_root: &str,
+    url: &str,
+    folder: &str,
+    fetch: impl FnOnce(&str) -> AppResult<(String, Vec<u8>)>,
+) -> AppResult<String> {
+    use crate::web_image::{remember, remembered};
+    let with = |f: &mut dyn FnMut(&Vault) -> AppResult<String>| -> AppResult<String> {
+        let guard = vault.lock().expect("vault lock poisoned");
+        let v = guard.as_ref().ok_or(AppError::NoVault)?;
+        if v.root().display().to_string() != expected_root {
+            return Err(AppError::System(VAULT_CHANGED.into()));
+        }
+        f(v)
+    };
+    let root = PathBuf::from(expected_root);
+    if let Some(rel) = remembered(&root, url)
+        && with(&mut |v| Ok(if v.abs(&rel).is_ok_and(|p| p.is_file()) { rel.clone() } else { String::new() }))
+            .is_ok_and(|r| !r.is_empty())
+    {
+        return Ok(rel);
+    }
+    with(&mut |_| Ok(String::new()))?;
+    let (name, data) = fetch(url)?;
+    let rel = with(&mut |v| {
+        let rel = save_web_picture(v, &name, &data, folder)?;
+        RESOLVER.added(v.root(), &rel);
+        Ok(rel)
+    })?;
+    remember(&root, url, &rel);
+    Ok(rel)
+}
+
 /// Absolute path of an existing vault file, for the asset protocol and the OS opener.
 pub fn attachment_path(vault: &Vault, path: &str) -> AppResult<String> {
     let rel = normalize_rel(path);
@@ -458,6 +508,22 @@ pub mod cmd {
         })
     }
 
+    /// A web picture the user chose, saved as an attachment (FR-ATT-06). Off the main
+    /// thread; the download happens without holding the vault. `allow_http` only after the
+    /// user said yes to an address without https. `root` is the note folder the user chose
+    /// in: if another one is open (before, during or after the download), nothing is saved.
+    #[tauri::command(async)]
+    pub fn fetch_web_image(
+        state: State<AppState>,
+        url: String,
+        folder: String,
+        allow_http: bool,
+        root: String,
+    ) -> AppResult<String> {
+        let policy = crate::web_image::Policy::new(allow_http);
+        super::fetch_web_image_into(&state.vault, &root, &url, &folder, |u| crate::web_image::fetch(u, policy))
+    }
+
     #[tauri::command]
     pub fn resolve_attachment(state: State<AppState>, target: String, from: String) -> AppResult<Option<String>> {
         with_vault(&state, |v| RESOLVER.resolve(v, &target, &from))
@@ -622,6 +688,59 @@ mod tests {
         assert!(import_attachment(&v, &src, "../밖").is_err());
         assert!(import_attachment(&v, &src, APP_DIR).is_err());
         assert!(import_attachment(&v, &outside.path().join("없음.png"), "첨부").is_err());
+    }
+
+    #[test]
+    fn a_web_picture_already_saved_is_not_copied_again() {
+        let (dir, v) = vault();
+        let a = save_web_picture(&v, "로고.png", b"\x89PNG same", "첨부").unwrap();
+        assert_eq!(a, "첨부/로고.png");
+        // Same bytes under another name: the saved file is used.
+        assert_eq!(save_web_picture(&v, "logo.png", b"\x89PNG same", "첨부").unwrap(), "첨부/로고.png");
+        // Same name, other bytes: a numbered new file, the old one untouched.
+        assert_eq!(save_web_picture(&v, "로고.png", b"\x89PNG other", "첨부").unwrap(), "첨부/로고 1.png");
+        assert_eq!(fs::read(dir.path().join("첨부/로고.png")).unwrap(), b"\x89PNG same");
+        assert_eq!(fs::read_dir(dir.path().join("첨부")).unwrap().count(), 2);
+        assert!(save_web_picture(&v, "a.png", b"x", "../밖").is_err());
+    }
+
+    #[test]
+    fn a_web_picture_goes_only_into_the_note_folder_it_was_asked_for() {
+        let (dir_a, a) = vault();
+        let dir_b = tempfile::tempdir().unwrap();
+        let root_a = a.root().display().to_string();
+        let state = Mutex::new(Some(a));
+        let png = |_: &str| -> AppResult<(String, Vec<u8>)> { Ok(("p.png".to_string(), b"\x89PNG a".to_vec())) };
+        // Asked in A, while A is open: saved in A.
+        assert_eq!(fetch_web_image_into(&state, &root_a, "https://x.com/1.png", "첨부", png).unwrap(), "첨부/p.png");
+        // B opened while the picture was coming: not saved anywhere.
+        let e = fetch_web_image_into(&state, &root_a, "https://x.com/2.png", "첨부", |_| {
+            let old = state.lock().unwrap().replace(Vault::open(dir_b.path()).unwrap());
+            drop(old);
+            Ok(("q.png".to_string(), b"\x89PNG b".to_vec()))
+        })
+        .unwrap_err();
+        assert_eq!(e.to_string(), VAULT_CHANGED);
+        assert!(!dir_b.path().join("첨부").exists());
+        assert!(!dir_a.path().join("첨부/q.png").exists());
+        // Still asked for A, B open: refused before fetching.
+        let mut fetched = false;
+        let e = fetch_web_image_into(&state, &root_a, "https://x.com/3.png", "첨부", |_| {
+            fetched = true;
+            png("")
+        })
+        .unwrap_err();
+        assert_eq!(e.to_string(), VAULT_CHANGED);
+        assert!(!fetched);
+        // The address remembered for A is not handed out for B either.
+        let root_b = state.lock().unwrap().as_ref().unwrap().root().display().to_string();
+        assert!(
+            fetch_web_image_into(&state, &root_b, "https://x.com/1.png", "첨부", |_| Err(AppError::System(
+                "x".into()
+            )))
+            .is_err()
+        );
+        assert!(!dir_b.path().join("첨부/p.png").exists());
     }
 
     #[test]

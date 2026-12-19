@@ -3,3 +3,5 @@
 *.ico binary
 *.icns binary
 *.pptx binary
+*.jpg binary
+*.gif binary
