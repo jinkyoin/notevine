@@ -10,6 +10,7 @@ import { safeHtml } from "../lib/safeHtml";
 import { headingKey, noteBlock, noteSection } from "../lib/headings";
 import { drawRichBlocks } from "../lib/richBlocks";
 import { pinSheets, type SheetSpot } from "../lib/sheetBox";
+import { mountQueryBlocks } from "./QueryBlock";
 
 import { tx } from "../i18n";
 import { youtubeBox } from "../lib/video";
@@ -131,6 +132,9 @@ export function NoteView({ path, text, onToggleTask, sheets }: { path: string; t
   useLayoutEffect(() => {
     if (box.current) pinSheets(box.current, sheets);
   }, [html, sheets]);
+
+  // Condition tables (FR-PRP-07): they read again by themselves when notes change.
+  useEffect(() => (box.current ? mountQueryBlocks(box.current) : undefined), [html]);
 
   // Formulas and Mermaid diagrams (FR-EDT-08), drawn after sanitizing.
   useEffect(() => {

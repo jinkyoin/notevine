@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { EditorState, TransactionSpec } from "@codemirror/state";
 import { callout, codeBlock, insertBlock, SHEET, SHEET_CURSOR, TABLE, toggleLines, toggleWrap, webLink, wikiLink } from "../editor/format";
+import { insertQueryBlock } from "../editor/queryBlock";
 import { CALLOUTS } from "../lib/callout";
 import { applyColor, BG_COLORS, TEXT_COLORS, type ColorProp } from "../editor/colors";
 import { useApp } from "../store";
@@ -134,6 +135,18 @@ const GROUPS: Tool[][] = [
         </>,
       ),
       run: (s) => insertBlock(s, SHEET, SHEET_CURSOR),
+    },
+    {
+      // FR-PRP-07: a table of the notes matching conditions; the builder opens on it.
+      label: tx("조건 표"),
+      icon: svg(
+        <>
+          <rect x="2" y="3" width="12" height="10" rx="1" />
+          <path d="M2 6.5h12M7 3v10" />
+          <path d="M9 9l1.5 1.5L13 8" />
+        </>,
+      ),
+      run: insertQueryBlock,
     },
     {
       label: tx("코드 블록"),

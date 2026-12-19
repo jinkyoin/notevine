@@ -510,6 +510,16 @@ pub fn folder_table(state: State<AppState>, folder: String) -> AppResult<crate::
     with_vault(&state, |v| crate::search::folder_table(v.index(), &folder))
 }
 
+/// Notes matching a ```query block's conditions, for the condition table in a note (FR-PRP-07).
+/// Off the main thread like search: a text condition scans bodies.
+#[tauri::command(async)]
+pub fn query_table(
+    state: State<AppState>,
+    query: crate::query_table::TableQuery,
+) -> AppResult<crate::query_table::TableResult> {
+    with_vault(&state, |v| crate::query_table::query_table(v.index(), &query))
+}
+
 /// Tags of one note, shown under it.
 #[tauri::command]
 pub fn note_tags(state: State<AppState>, path: String) -> AppResult<Vec<String>> {

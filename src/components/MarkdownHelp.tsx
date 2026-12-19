@@ -59,6 +59,7 @@ const SECTIONS: { title: string; rows: Row[] }[] = [
       ["$$\n\\frac{1}{3}\n$$", tx("한 줄을 차지하는 수식")],
       ["```mermaid\ngraph TD\n  A --> B\n```", tx("다이어그램 (읽기 모드에서 그려짐)")],
       ["```sheet\n항목 | 수량 | 단가 | 금액\n 노트 | 3 | 1000 | =B2*C2\n```", tx("시트: 합계가 나오는 표 (수식은 =로 시작)")],
+      ["```query\nwhere: type = 회의록 and #LX홀딩스\nshow: title, date, status\nsort: date desc\n```", tx("조건 표: 조건에 맞는 노트를 모은 표 (노트가 바뀌면 저절로 바뀜)")],
       ["---", tx("구분선 (앞뒤로 빈 줄)")],
       [tx("---\ntags: [회의]\n---"), tx("노트 맨 위: 속성 (오른쪽 패널에 표시)")],
     ],

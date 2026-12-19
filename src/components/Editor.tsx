@@ -15,6 +15,7 @@ import { frontmatterEnd, livePreview, livePreviewTheme } from "../editor/livePre
 import { frontmatterFold } from "../editor/frontmatterFold";
 import { flushSheetEdits, hasSheetEdits, restoreSheetSpots, sheetBlock, sheetMergeEnv, sheetSpots, sheetTextNow } from "../editor/sheetBlock";
 import { registerShownNote } from "../lib/shownNotes";
+import { queryBlock } from "../editor/queryBlock";
 import { excelPaste } from "../editor/excelPaste";
 import { attachments, dropFilesOn, linkFor, TREE_DRAG_TYPE } from "../editor/attachments";
 import { noteHighlight } from "../editor/highlight";
@@ -424,6 +425,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
               colorSpans,
               frontmatterFold,
               sheetBlock,
+              queryBlock,
               sheetMergeEnv.of({
                 ask: async (kept, cleared, formulas) => {
                   const choice = await useApp
