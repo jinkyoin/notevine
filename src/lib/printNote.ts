@@ -12,6 +12,7 @@ import { safeHtml } from "./safeHtml";
 import { shownNoteText } from "./shownNotes";
 import { holdVault, vaultClosing } from "./vaultHold";
 import { drawRichBlocks } from "./richBlocks";
+import { drawQueryTables } from "../components/queryPrint";
 import { noteTitle } from "./tree";
 import { tx } from "../i18n";
 
@@ -151,6 +152,8 @@ export async function buildPrintBox(job: PrintJob, text: string, ms = SETTLE_MS)
       fillImages(body, path, isLive),
       fillEmbeds(body, path, [`${path}#`], { openPath: path, openText: text, notes, live: isLive, sheets: new Map() }),
       drawRichBlocks(body, isLive),
+      // Condition tables as their result now, read in this job's note folder (FR-PRP-07).
+      drawQueryTables(body, isLive),
     ]);
     if (!isLive()) return;
     quietVideos(body); // those of embedded notes

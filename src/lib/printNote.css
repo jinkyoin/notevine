@@ -109,6 +109,22 @@
   .nv-print .note-view td {
     overflow-wrap: anywhere;
   }
+  /* Condition tables: every row, wrapped rather than cut, going on to the next page; the heading row repeats. */
+  .nv-print .query-print .query-summary {
+    white-space: normal;
+    overflow: visible;
+  }
+  .nv-print .note-view .query-table th,
+  .nv-print .note-view .query-table td {
+    position: static;
+    max-width: none;
+    white-space: normal;
+    overflow: visible;
+    overflow-wrap: anywhere;
+  }
+  .nv-print .note-view .query-table tr {
+    break-inside: avoid;
+  }
   /* Sheets: the whole sheet, nothing pinned or scrolled. Merged cells keep their rowspan. */
   .nv-print .note-view .sheet-box {
     width: auto;

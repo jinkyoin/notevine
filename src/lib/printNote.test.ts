@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   resolveLink: vi.fn(),
   backupStatus: vi.fn(),
   printToPdf: vi.fn(),
+  queryTable: vi.fn(),
   save: vi.fn(),
 }));
 
@@ -21,6 +22,7 @@ vi.mock("../api", () => ({
     resolveLink: mocks.resolveLink,
     backupStatus: mocks.backupStatus,
     printToPdf: mocks.printToPdf,
+    queryTable: mocks.queryTable,
   },
   errorMessage: (e: unknown) => String(e),
 }));
@@ -38,6 +40,7 @@ vi.mock("./richBlocks", () => ({
   }),
 }));
 
+import { drawQueryTables } from "../components/queryPrint";
 import { buildPrintBox, exportNotePdf, noteTextFor, pdfFileName, printNote, printReady, type PrintJob } from "./printNote";
 import { registerShownNote } from "./shownNotes";
 import { markVaultClosing, vaultHoldReason } from "./vaultHold";
@@ -467,5 +470,106 @@ describe("the time limit", () => {
     expect(pb.whole).toBe(false);
     pb.done();
     expect(document.querySelector(".nv-print")).toBeNull();
+  });
+});
+
+describe("condition tables on paper (FR-PRP-07)", () => {
+  const QUERY = "# 모음\n\n```query\nwhere: type = 회의록 and #LX홀딩스\nshow: title, date, status\nsort: date desc\n```\n\n끝";
+  const RESULT = {
+    rows: [
+      { path: "회의/b.md", title: "b", mtime: 20, props: { type: "회의록", date: "2026-12-15", status: "진행" } },
+      { path: "기타/a.md", title: "a <b>굵게</b>", mtime: 10, props: { type: "회의록", date: "2026-12-01" } },
+    ],
+    total: 2,
+    took_ms: 1,
+  };
+  const cells = (root: ParentNode) => [...root.querySelectorAll(".query-table tbody tr")].map((tr) => [...tr.querySelectorAll("td")].map((td) => td.textContent));
+
+  it("prints the table read now in the job's folder, not the block's text", async () => {
+    mocks.queryTable.mockResolvedValue(RESULT);
+    const pb = await buildPrintBox(jobFor("모음.md"), QUERY);
+    const body = pb.box.querySelector(".note-view")!;
+    expect(body.querySelector("code.language-query")).toBeNull();
+    expect(body.textContent).not.toContain("where:");
+    expect([...body.querySelectorAll(".query-table th")].map((th) => th.textContent)).toEqual(["제목", "date", "status"]);
+    expect(cells(body)).toEqual([
+      ["b", "2026-12-15", "진행"],
+      ["a <b>굵게</b>", "2026-12-01", ""],
+    ]);
+    // Text, no links and no HTML from a title.
+    expect(body.querySelector(".query-table a, .query-table b")).toBeNull();
+    expect(body.querySelector(".query-count")?.textContent).toBe("2개");
+    expect(body.querySelector(".query-scroll")).toBeNull();
+    expect(mocks.queryTable).toHaveBeenCalledTimes(1);
+    expect(mocks.queryTable.mock.calls[0][0]).toMatchObject({ tags: ["LX홀딩스"], conds: [{ key: "type", op: "eq", value: "회의록" }], limit: 100 });
+    pb.done();
+  });
+
+  it("prints every row up to the screen's limit, the heading row in a <thead> (repeated on each page)", async () => {
+    const rows = Array.from({ length: 500 }, (_, i) => ({ path: `n${i}.md`, title: `노트 ${i}`, mtime: i, props: {} }));
+    mocks.queryTable.mockResolvedValue({ rows, total: 1200, took_ms: 1 });
+    const pb = await buildPrintBox(jobFor("모음.md"), "```query\nlimit: 900\n```");
+    const body = pb.box.querySelector(".note-view")!;
+    expect(mocks.queryTable.mock.calls[0][0].limit).toBe(500);
+    expect(body.querySelectorAll(".query-table tbody tr")).toHaveLength(500);
+    expect(body.querySelector(".query-table thead tr")).not.toBeNull();
+    expect(body.querySelector(".query-count")?.textContent).toBe("1200개 중 500개");
+    pb.done();
+  });
+
+  it("prints a short notice instead of the text when the table can't be read", async () => {
+    mocks.queryTable.mockRejectedValue("색인이 없습니다");
+    const pb = await buildPrintBox(jobFor("모음.md"), QUERY);
+    const body = pb.box.querySelector(".note-view")!;
+    expect(body.querySelector(".query-table")).toBeNull();
+    expect(body.querySelector("code.language-query")).toBeNull();
+    expect(body.querySelector(".query-print .query-warn")?.textContent).toBe("조건 표를 불러오지 못했습니다: 색인이 없습니다");
+    expect(pb.whole).toBe(true);
+    pb.done();
+  });
+
+  it("prints the notice when the answer doesn't come in time, and nothing late goes in", async () => {
+    const answer = deferred<typeof RESULT>();
+    mocks.queryTable.mockReturnValue(answer.promise);
+    const root = document.createElement("div");
+    root.innerHTML = '<pre><code class="language-query">show: title\n</code></pre>';
+    await drawQueryTables(root, () => true, 30);
+    expect(root.querySelector(".query-warn")?.textContent).toContain("조건 표를 불러오지 못했습니다");
+    answer.resolve(RESULT);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(root.querySelector(".query-table")).toBeNull();
+  });
+
+  it("an answer that comes after the note folder changed is not printed, and the job stops", async () => {
+    const answer = deferred<typeof RESULT>();
+    mocks.queryTable.mockReturnValue(answer.promise);
+    const building = buildPrintBox(jobFor("모음.md"), QUERY);
+    const failed = building.then(
+      () => null,
+      (e: unknown) => e,
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    const box = document.querySelector(".nv-print")!;
+    mocks.state.vault = { root: "E:/orca/tmp/other" };
+    answer.resolve(RESULT);
+    expect(await failed).toBeInstanceOf(Error);
+    expect(box.querySelector(".query-table")).toBeNull();
+    expect(document.querySelector(".nv-print")).toBeNull();
+  });
+
+  it("doesn't ask at all once the job's folder is gone", async () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<pre><code class="language-query">show: title\n</code></pre>';
+    await drawQueryTables(root, () => false);
+    expect(mocks.queryTable).not.toHaveBeenCalled();
+    expect(root.querySelector(".query-warn")).not.toBeNull();
+  });
+
+  it("leaves an embedded note's block as it is, like the read view", async () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<div class="note-embed-body"><pre><code class="language-query">show: title\n</code></pre></div>';
+    await drawQueryTables(root, () => true);
+    expect(mocks.queryTable).not.toHaveBeenCalled();
+    expect(root.querySelector("code.language-query")).not.toBeNull();
   });
 });

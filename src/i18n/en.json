@@ -1159,5 +1159,8 @@
  "넣기": "Insert",
  "조건 표: 조건에 맞는 노트를 모은 표 (노트가 바뀌면 저절로 바뀜)": "Condition table: the notes matching conditions (updates by itself when notes change)",
  "원문으로 그대로 쓸 수 없는 값(줄바꿈 등)이 있어 넣을 수 없습니다. 그 값을 고쳐 주세요": "Some value (a line break, for example) can't be written in the block text as it is, so this can't be saved. Change that value.",
- "그사이 조건 표가 바뀌거나 지워져 고치지 않았습니다. 조건 고치기를 다시 열어 주세요": "The condition table was changed or removed meanwhile, so it was not changed. Open Edit conditions again."
+ "그사이 조건 표가 바뀌거나 지워져 고치지 않았습니다. 조건 고치기를 다시 열어 주세요": "The condition table was changed or removed meanwhile, so it was not changed. Open Edit conditions again.",
+ "조건 표를 불러오지 못했습니다": "Could not load the condition table",
+ "조건 표를 불러오지 못했습니다: {0}": "Could not load the condition table: {0}",
+ "너무 오래 걸립니다": "It is taking too long"
 }
