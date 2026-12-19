@@ -29,6 +29,7 @@ mod trust;
 mod vault;
 mod watcher;
 mod web;
+mod web_image;
 mod workspace;
 
 use std::sync::Mutex;
@@ -262,6 +263,7 @@ pub fn run() {
             extras::cmd::import_attachment,
             extras::cmd::save_attachment,
             extras::cmd::save_web_image,
+            extras::cmd::fetch_web_image,
             extras::cmd::resolve_attachment,
             extras::cmd::attachment_path,
             ai::ai_providers,

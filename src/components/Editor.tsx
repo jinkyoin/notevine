@@ -18,6 +18,8 @@ import { registerShownNote } from "../lib/shownNotes";
 import { queryBlock } from "../editor/queryBlock";
 import { excelPaste } from "../editor/excelPaste";
 import { attachments, dropFilesOn, linkFor, TREE_DRAG_TYPE } from "../editor/attachments";
+import { webImages } from "../editor/webImages";
+import { askPastePicture, fetchWebImages } from "../webImageFetch";
 import { noteHighlight } from "../editor/highlight";
 import { refreshLinks, wikiLinks } from "../editor/wikilinks";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -500,6 +502,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
                   return node && node.kind !== "folder" ? linkFor(p, notes) : null;
                 },
               }),
+              webImages({ path: () => path, allowed: editable, fetch: (t, edit, opts) => void fetchWebImages(t, edit, opts), askPaste: askPastePicture }),
               keymap.of([
                 { key: "Mod-s", run: () => (void save(true), true), preventDefault: true },
                 ...(

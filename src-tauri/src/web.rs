@@ -109,7 +109,7 @@ fn image_ext(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// False for this PC, the local network and other addresses that aren't on the internet.
-fn is_public(ip: IpAddr) -> bool {
+pub(crate) fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             let [a, b, ..] = v4.octets();
@@ -159,7 +159,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// A file name from the last part of the address, safe for a file and for `![[…]]`.
-fn image_name(url: &tauri::Url, ext: &str) -> String {
+pub(crate) fn image_name(url: &tauri::Url, ext: &str) -> String {
     let last = url.path_segments().and_then(|mut s| s.next_back()).map(percent_decode).unwrap_or_default();
     let last = last.rsplit(['/', '\\']).next().unwrap_or_default();
     let stem = last.rsplit_once('.').map_or(last, |(stem, _)| stem);

@@ -559,6 +559,9 @@ export const api = {
   saveAttachment: (name: string, data: Uint8Array, folder: string) =>
     invoke<string>("save_attachment", { name, data: Array.from(data), folder }),
   saveWebImage: (url: string, pageUrl: string, folder: string) => invoke<string>("save_web_image", { url, pageUrl, folder }),
+  /** A web picture the user chose, saved as an attachment (FR-ATT-06). `allowHttp` only after asking; `root` is the note folder it was asked in. */
+  fetchWebImage: (url: string, folder: string, allowHttp: boolean, root: string) =>
+    invoke<string>("fetch_web_image", { url, folder, allowHttp, root }),
   resolveAttachment: (target: string, from: string) => invoke<string | null>("resolve_attachment", { target, from }),
   attachmentPath: (path: string) => invoke<string>("attachment_path", { path }),
   /** `refresh` probes the CLIs again instead of using the minute-long cache. */
