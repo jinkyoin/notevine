@@ -99,6 +99,30 @@ export interface FolderTable {
   rows: { path: string; title: string; mtime: number; props: Record<string, string> }[];
 }
 
+/** A condition of a ```query block, for the index (query_table, FR-PRP-07). */
+export type TableCondOp = "eq" | "ne" | "contains" | "empty" | "filled" | "gt" | "ge" | "lt" | "le";
+export interface TableCond {
+  /** A property, or "\u0000title" / "\u0000mtime" (value in ms) / "\u0000folder". */
+  key: string;
+  op: TableCondOp;
+  value: string;
+}
+export interface TableQuery {
+  text: string[];
+  tags: string[];
+  folders: string[];
+  exclude: string[];
+  conds: TableCond[];
+  sort: { key: string; desc: boolean }[];
+  limit: number;
+}
+/** The matching notes (at most `limit`, up to 500) and how many matched in all. */
+export interface TableResult {
+  rows: FolderTable["rows"];
+  total: number;
+  took_ms: number;
+}
+
 /** Notes of a folder and the links between them; edges index into `nodes`. */
 export interface LinkGraph {
   nodes: { path: string; title: string }[];
@@ -506,6 +530,7 @@ export const api = {
   search: (query: SearchQuery) => invoke<SearchResult>("search", { query }),
   propertyKeys: () => invoke<string[]>("property_keys"),
   folderTable: (folder: string) => invoke<FolderTable>("folder_table", { folder }),
+  queryTable: (query: TableQuery) => invoke<TableResult>("query_table", { query }),
   linkGraph: (folder: string) => invoke<LinkGraph>("link_graph", { folder }),
   propertyValues: (key: string) => invoke<string[]>("property_values", { key }),
   allTags: () => invoke<{ tag: string; count: number }[]>("all_tags"),

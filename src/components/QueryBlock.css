@@ -1,0 +1,197 @@
+/* SCR-04, FR-PRP-07 노트 안 조건 표. 흰 바탕·얇은 선, 강조색은 제목 링크에만. */
+.cm-query {
+  /* Not a margin: CodeMirror does not measure that (same as .cm-sheet). */
+  padding: 4px 0 10px;
+  font-family: var(--font);
+  font-size: 13px;
+  contain: inline-size;
+}
+.query-host {
+  margin: 0 0 1em;
+}
+.query-block {
+  border-top: 1px solid var(--border);
+}
+.query-bar {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.query-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.query-count {
+  white-space: nowrap;
+}
+.query-spacer {
+  flex: 1;
+}
+.query-btn {
+  font: inherit;
+  font-size: 12px;
+  color: var(--muted);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  padding: 0 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.query-btn:hover {
+  color: var(--text);
+  border-color: var(--border);
+}
+.query-warn {
+  margin: 2px 0 6px;
+  font-size: 12px;
+  color: var(--danger);
+}
+.query-empty {
+  margin: 6px 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.query-scroll {
+  max-height: 70vh;
+  overflow: auto;
+}
+.query-table {
+  border-collapse: collapse;
+  font-size: 13px;
+  min-width: 100%;
+  margin: 0;
+}
+/* The read view's own table rules (display: block, fit-content) are for tables written in the note. */
+.note-view .query-table {
+  display: table;
+  width: 100%;
+  max-width: none;
+  overflow: visible;
+  margin: 0;
+}
+.note-view .query-table th,
+.note-view .query-table td,
+.query-table th,
+.query-table td {
+  padding: 5px 10px;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: none;
+}
+.query-table th {
+  position: sticky;
+  top: 0;
+  background: var(--bg);
+  color: var(--muted);
+  font-weight: 600;
+}
+.query-title a {
+  color: var(--accent);
+  text-decoration: none;
+}
+/* A new read is under way: the rows may be from before a change and aren't followed. */
+.query-pending .query-title a {
+  cursor: progress;
+}
+.query-title a:hover {
+  text-decoration: underline;
+}
+.cm-query-raw {
+  background: var(--bg-sidebar);
+}
+
+/* 조건 표 만들기 대화상자 */
+.modal.query-builder {
+  outline: none;
+  width: 640px;
+  max-height: 86vh;
+}
+.qb-body {
+  overflow: auto;
+  min-height: 0;
+  padding-right: 4px;
+}
+.qb-body section {
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+.qb-body h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.qb-body input,
+.qb-body select {
+  font: inherit;
+  font-size: 13px;
+  padding: 3px 6px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  min-width: 0;
+}
+.qb-wide {
+  width: 100%;
+  box-sizing: border-box;
+}
+.qb-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.qb-row input {
+  flex: 1;
+}
+.qb-cols {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.qb-col {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 2px 1px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 13px;
+}
+.qb-col button {
+  font: inherit;
+  border: none;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 4px;
+}
+.qb-col button:hover:not(:disabled) {
+  color: var(--text);
+}
+.qb-col button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.qb-source {
+  margin: 0;
+  padding: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}

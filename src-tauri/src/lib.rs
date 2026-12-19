@@ -19,6 +19,7 @@ mod parse;
 mod paths;
 mod plugins;
 mod print;
+mod query_table;
 mod rail;
 mod recent;
 mod rewrite;
@@ -279,6 +280,7 @@ pub fn run() {
             commands::search,
             commands::property_keys,
             commands::folder_table,
+            commands::query_table,
             commands::link_graph,
             commands::note_tags,
             commands::property_values,

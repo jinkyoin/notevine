@@ -116,12 +116,12 @@ fn nfc(s: &str) -> String {
 }
 
 /// `"term"` for an FTS5 phrase, quotes doubled.
-fn fts_phrase(term: &str) -> String {
+pub(crate) fn fts_phrase(term: &str) -> String {
     format!("\"{}\"", term.replace('"', "\"\""))
 }
 
 /// `%term%` for `LIKE ... ESCAPE '\'`.
-fn like_contains(term: &str) -> String {
+pub(crate) fn like_contains(term: &str) -> String {
     let mut s = String::from("%");
     for c in term.chars() {
         if matches!(c, '%' | '_' | '\\') {
@@ -325,7 +325,7 @@ fn created_dates(conn: &Connection) -> AppResult<HashMap<i64, i64>> {
 }
 
 /// `YYYY-MM-DD` (optionally followed by `T`/space and a time) → UTC midnight in ms.
-fn date_ms(s: &str) -> Option<i64> {
+pub(crate) fn date_ms(s: &str) -> Option<i64> {
     let s = s.trim();
     let b = s.as_bytes();
     if b.len() < 10 || !matches!(b.get(10), None | Some(b'T' | b' ')) {
