@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
+import { undo } from "@codemirror/commands";
 import { ensureSyntaxTree, foldedRanges } from "@codemirror/language";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
@@ -233,6 +234,86 @@ describe("heading folding in the note editor", () => {
     expect(host.querySelector(".query-block")).not.toBeNull();
     expect(text()).toBe(files["q.md"]);
     expect(writes).toEqual([]);
+  });
+
+  describe("text typed into a sheet cell not yet left", () => {
+    /** As browsers do (jsdom doesn't): an element going off the page with the focus in it loses the focus first. */
+    const blurOnRemoval = () => {
+      let busy = false;
+      const leave = (n: unknown) => {
+        const a = document.activeElement;
+        if (busy || !a || a === document.body || !(n instanceof Node) || !n.contains(a)) return;
+        busy = true;
+        a.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+        busy = false;
+      };
+      const { remove } = Element.prototype;
+      const { removeChild, replaceChild } = Node.prototype;
+      vi.spyOn(Element.prototype, "remove").mockImplementation(function (this: Element) {
+        leave(this);
+        remove.call(this);
+      });
+      vi.spyOn(Node.prototype, "removeChild").mockImplementation(function (this: Node, n) {
+        leave(n);
+        return removeChild.call(this, n) as never;
+      });
+      vi.spyOn(Node.prototype, "replaceChild").mockImplementation(function (this: Node, n, old) {
+        leave(old);
+        return replaceChild.call(this, n, old) as never;
+      });
+    };
+    let errors: unknown[];
+    const onError = (e: ErrorEvent) => {
+      errors.push(e.error);
+      e.preventDefault();
+    };
+    beforeEach(() => {
+      errors = [];
+      window.addEventListener("error", onError);
+    });
+    afterEach(() => window.removeEventListener("error", onError));
+
+    const type = async () => {
+      blurOnRemoval();
+      const cell = host.querySelector<HTMLInputElement>('input[data-r="1"][data-c="1"]')!;
+      await act(() => {
+        cell.focus();
+        cell.value = "77";
+        cell.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(text()).toContain("영업 | 1\n"); // not written while typing
+    };
+    const kept = async (path: string) => {
+      await wait(100);
+      expect(host.querySelector(".cm-sheet")).toBeNull();
+      expect(text()).toBe(NOTE_OF[path].replace("영업 | 1", "영업 | 77").replace("총무 | \n", "총무\n"));
+      expect(files[path]).toBe(text());
+      expect(errors).toEqual([]);
+    };
+    const NOTE_OF: Record<string, string> = { "a.md": NOTE, "long.md": "# 시트\n\n```sheet\n가 | 나\n영업 | 1\n```\n" + "\n줄".repeat(2000) };
+
+    it.each([
+      ["its section", 7],
+      ["the section around it", 4],
+    ])("is kept when the mark of %s is pressed", async (_, line) => {
+      await type();
+      await fold(line);
+      await kept("a.md");
+      expect(folds().map((f) => f[0])).toEqual([line]);
+      await fold(line);
+      expect(host.querySelector<HTMLInputElement>('input[data-r="1"][data-c="1"]')!.value).toBe("77");
+      // One step back in history, like any cell edit.
+      await act(() => void undo(view()));
+      expect(text()).toBe(NOTE);
+    });
+
+    it("is kept when the sheet is scrolled off the page", async () => {
+      files["long.md"] = NOTE_OF["long.md"];
+      await open("long.md");
+      await type();
+      await act(() => view().dispatch({ effects: EditorView.scrollIntoView(view().state.doc.length) }));
+      await kept("long.md");
+    });
   });
 
   it("keeps folds below in place while a sheet above merges cells", async () => {
