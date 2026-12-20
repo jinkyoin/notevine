@@ -8,6 +8,7 @@ import { WRITE_LABEL, type WriteTask } from "./ai";
 import { findNode } from "./lib/tree";
 import { requestStartClone } from "./lib/startClone";
 import type { FolderMode } from "./store";
+import { fetchAllWebImages } from "./webImageFetch";
 
 import { tx } from "./i18n";
 const st = () => useApp.getState();
@@ -38,6 +39,13 @@ export function registerAppCommands(): () => void {
       keys: "Ctrl+T",
       when: () => hasNote() && noModal(),
       run: () => st().setModal("insertTemplate"),
+    },
+    {
+      id: "note.fetchWebImages",
+      title: tx("노트의 웹 그림 모두 첨부로 받기"),
+      keywords: tx("웹 그림 이미지 사진 첨부 받기 내려받기 다운로드 링크 image download"),
+      when: () => hasNote() && noModal() && !!st().editorApi,
+      run: () => void fetchAllWebImages(),
     },
     { id: "note.quickOpen", title: tx("빠른 열기"), keys: "Ctrl+O", when: noModal, run: () => st().setQuickOpen(true) },
     { id: "app.palette", title: tx("명령 팔레트"), keys: "Ctrl+P", when: noModal, run: () => st().setModal("palette") },

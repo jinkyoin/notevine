@@ -20,6 +20,8 @@ import { flushTableEdits, tableBlock, tableLinks, type TableLinkEnv } from "../e
 import { tableBreak } from "../editor/tableEnter";
 import { excelPaste } from "../editor/excelPaste";
 import { attachments, dropFilesOn, linkFor, TREE_DRAG_TYPE } from "../editor/attachments";
+import { webImages } from "../editor/webImages";
+import { askPastePicture, fetchWebImages } from "../webImageFetch";
 import { noteHighlight } from "../editor/highlight";
 import { refreshLinks, wikiLinks } from "../editor/wikilinks";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -63,13 +65,13 @@ type SaveState = "saved" | "dirty" | "saving" | "error";
 
 let historyWarned = false;
 
-/** Cursor and scroll of notes shown before (and of their sheets), so going back to a tab finds them as they were. */
 /** Text typed into a sheet or table cell and not yet left, written into the note (see flushSheetEdits). */
 function flushGrids(view: EditorView, closing = false) {
   flushSheetEdits(view, closing);
   flushTableEdits(view, closing);
 }
 
+/** Cursor and scroll of notes shown before (and of their sheets), so going back to a tab finds them as they were. */
 const viewMemory = new Map<string, { anchor: number; head: number; top: number; sheets: SheetSpot[] }>();
 /** The same for the sheets of the read view. */
 const readSheets = new Map<string, Map<string, SheetSpot>>();
@@ -515,6 +517,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
                   return node && node.kind !== "folder" ? linkFor(p, notes) : null;
                 },
               }),
+              webImages({ path: () => path, allowed: editable, fetch: (t, edit, opts) => void fetchWebImages(t, edit, opts), askPaste: askPastePicture }),
               keymap.of([
                 { key: "Mod-s", run: () => (void save(true), true), preventDefault: true },
                 ...(
