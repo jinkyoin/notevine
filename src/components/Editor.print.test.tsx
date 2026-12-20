@@ -35,8 +35,8 @@ let root: Root;
 const wait = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
 const editors = () => [...host.querySelectorAll<HTMLElement>(".cm-editor")].map((e) => EditorView.findFromDOM(e)!);
 /** The cell of 가 in the given pane's grid. */
-const nameCell = (pane: number) => editors()[pane].dom.querySelectorAll<HTMLInputElement>("input.cm-sheet-cell")[2];
-const typeInto = (input: HTMLInputElement, text: string) =>
+const nameCell = (pane: number) => editors()[pane].dom.querySelectorAll<HTMLTextAreaElement>("textarea.cm-sheet-cell")[2];
+const typeInto = (input: HTMLTextAreaElement, text: string) =>
   act(() => {
     input.value = text;
     input.dispatchEvent(new Event("input", { bubbles: true }));

@@ -3110,7 +3110,7 @@ textarea.ai-instructions {
   accent-color: var(--accent);
   cursor: pointer;
 }
-/* A wide table scrolls by itself, and its cells break only between words. */
+/* A wide table scrolls by itself. Its cells break between words, a word longer than the cell anywhere. */
 .note-view table {
   display: block;
   width: fit-content;
@@ -3123,8 +3123,18 @@ textarea.ai-instructions {
 .note-view td {
   border: 1px solid var(--border);
   padding: 4px 12px;
+  /* As in the editor's cells (.cm-cell-wrap): a column is as wide as its text up to 20em, then the text wraps in it.
+     Between words only (keep-all keeps a Korean word whole), so a narrow table never squeezes a column below its
+     longest word: overflow-wrap: anywhere would let it shrink to a character ("수/량", "2,10/0"). A word longer than
+     the cell still breaks (break-word). */
+  max-width: 20em;
   word-break: keep-all;
-  overflow-wrap: normal;
+  overflow-wrap: break-word;
+}
+/* An empty cell is a line high: an empty row is not a thin strip. */
+.note-view th:empty::after,
+.note-view td:empty::after {
+  content: "\200b";
 }
 .note-view th {
   background: var(--bg-hover);
@@ -3146,6 +3156,7 @@ textarea.ai-instructions {
 .note-view .sheet-block .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .note-view .sheet-block .err {
   color: var(--danger);
@@ -4134,42 +4145,108 @@ select {
 .cm-sheet-grid .cm-sheet-corner .cm-sheet-btn {
   visibility: visible;
 }
-.cm-sheet-cell {
-  width: 9em;
-  min-width: 4em;
-  border: none;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  padding: 3px 6px;
-  outline: none;
+/* Columns get their width from the table's <col> (sheetBlock.ts): typing changes a row's height, never the layout of
+   the whole grid, which a large sheet would feel. */
+.cm-sheet-grid {
+  table-layout: fixed;
 }
-.cm-sheet-cell:focus {
-  box-shadow: inset 0 0 0 2px var(--accent);
-}
-/* Merged cells: the input fills the whole cell. The height only lets its 100% count; the cell is as high as its rows. */
-.cm-sheet-grid .cm-sheet-merged {
+/* The height only lets a field's 100% count: a cell is as high as its row. */
+.cm-sheet-grid td {
   height: 1px;
+  vertical-align: top;
 }
-.cm-sheet-merged .cm-sheet-cell {
-  display: block;
-  box-sizing: border-box;
+/* A cell's field lies over a hidden copy of its text (the sizer), which makes the cell as high as its text wrapped at the
+   column's width (src/editor/cellField.ts). The read view wraps the same way (.note-view td). */
+.cm-cell-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   height: 100%;
 }
-/* One higher than its box: the text stays in sight as the box scrolls. Where: set on the input (placeTall). */
-.cm-sheet-grid .tall {
-  vertical-align: top;
-  cursor: text;
+.cm-cell-wrap > * {
+  grid-area: 1 / 1;
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  font: inherit;
+  line-height: 1.5;
+  padding: 3px 6px;
+  white-space: pre-wrap;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
-.cm-sheet-grid .tall .cm-sheet-cell {
-  position: sticky;
-  height: auto;
+.cm-cell-size {
+  visibility: hidden;
 }
-.cm-sheet-grid .tall:focus-within {
+.cm-cell-field {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  resize: none;
+  overflow: hidden;
+  outline: none;
+}
+.cm-cell-field:focus {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
-.cm-sheet-grid .tall .cm-sheet-cell:focus {
+/* Merged cells: the text in their middle, as in the read view. A press beside it goes to it (sheetBlock.ts). */
+.cm-sheet-grid .cm-sheet-merged {
+  vertical-align: middle;
+  cursor: text;
+}
+.cm-sheet-merged .cm-cell-wrap {
+  height: auto;
+}
+.cm-sheet-grid .cm-sheet-merged:focus-within {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.cm-sheet-merged .cm-cell-field:focus {
   box-shadow: none;
+}
+/* One higher than its box: the text stays in sight as the box scrolls. Where: set on its wrapper (placeTall). */
+.cm-sheet-grid .tall {
+  vertical-align: top;
+}
+.cm-sheet-grid .tall .cm-cell-wrap {
+  position: sticky;
+}
+/* SCR-04 a markdown table in the editor (src/editor/tableBlock.ts): the sheet's grid in the note's own font size. A cell
+   left shows its text formatted (.cm-cell-view) over its field; one being typed in, the field. */
+.cm-sheet.cm-table {
+  font-size: inherit;
+}
+.cm-table .cm-sheet-head td {
+  background: var(--bg-hover);
+}
+.cm-table .cm-sheet-head .cm-cell-wrap {
+  font-weight: 600;
+}
+.cm-cell-view {
+  pointer-events: none;
+}
+.cm-cell-view a {
+  pointer-events: auto;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: text;
+}
+.cm-cell-view code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+.cm-cell-view .cm-table-media {
+  color: var(--muted);
+}
+.cm-table td:not(.cm-table-editing) .cm-cell-field {
+  color: transparent;
+  caret-color: transparent;
+}
+.cm-table td.cm-table-editing .cm-cell-view {
+  visibility: hidden;
 }
 /* Cells picked to be merged. The text the drag began in is not shown as selected. */
 .cm-sheet-grid .cm-sheet-picked {
@@ -4184,6 +4261,12 @@ select {
 }
 .cm-sheet-cell.num {
   text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+/* A number is never wrapped: its column is measured wide enough (cellField.ts columnWidth). The sizer is drawn the same
+   way, so the row is as high as the number shows. */
+.cm-cell-wrap.num > * {
+  white-space: pre;
   font-variant-numeric: tabular-nums;
 }
 .cm-sheet-cell.err,
@@ -4201,6 +4284,7 @@ select {
 .cm-sheet-total .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .cm-sheet-add {
   margin-top: 2px;

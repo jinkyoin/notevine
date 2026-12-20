@@ -39,9 +39,9 @@ afterEach(() => {
 });
 
 const source = () => view.state.doc.toString().split("\n").slice(3, -2).join("\n");
-const cell = (r: number, c: number) => view.dom.querySelector<HTMLInputElement>(`input[data-r="${r}"][data-c="${c}"]`)!;
+const cell = (r: number, c: number) => view.dom.querySelector<HTMLTextAreaElement>(`textarea[data-r="${r}"][data-c="${c}"]`)!;
 const at = () => {
-  const a = document.activeElement as HTMLInputElement;
+  const a = document.activeElement as HTMLTextAreaElement;
   return [Number(a.dataset.r), Number(a.dataset.c)];
 };
 const key = (k: string, o: KeyboardEventInit = {}) => {
@@ -56,9 +56,9 @@ const mouse = (type: string, target: Element, o: MouseEventInit = {}) => {
 };
 const button = () => view.dom.querySelector<HTMLButtonElement>("button[data-act=merge]")!;
 const on = () => !button().hidden && button().getAttribute("aria-disabled") !== "true";
-const picked = () => [...view.dom.querySelectorAll<HTMLInputElement>("td.cm-sheet-picked input")].map((i) => `${i.dataset.r},${i.dataset.c}`);
+const picked = () => [...view.dom.querySelectorAll<HTMLTextAreaElement>("td.cm-sheet-picked textarea")].map((i) => `${i.dataset.r},${i.dataset.c}`);
 const settle = () => new Promise((r) => setTimeout(r));
-const type = (input: HTMLInputElement, text: string) => {
+const type = (input: HTMLTextAreaElement, text: string) => {
   input.focus();
   input.value = text;
   input.dispatchEvent(new Event("input", { bubbles: true }));

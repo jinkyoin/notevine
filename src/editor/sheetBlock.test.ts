@@ -113,8 +113,8 @@ describe("sheet widget", () => {
     view.dispatch({ selection: { anchor } });
     return view;
   }
-  const cells = (v: EditorView) => [...v.dom.querySelectorAll<HTMLInputElement>("input.cm-sheet-cell")];
-  const type = (input: HTMLInputElement, text: string) => {
+  const cells = (v: EditorView) => [...v.dom.querySelectorAll<HTMLTextAreaElement>("textarea.cm-sheet-cell")];
+  const type = (input: HTMLTextAreaElement, text: string) => {
     input.value = text;
     input.dispatchEvent(new Event("input", { bubbles: true }));
   };
@@ -479,6 +479,138 @@ describe("sheet widget", () => {
     const [block] = findSheetBlocks(v.state);
     expect(parseSheet(v.state.sliceDoc(block.bodyFrom, block.bodyTo))[1]).toEqual(["품목0", "9", "1,000", "=B2*C2"]);
   }, 15000); // Allow the large jsdom fixture to finish on shared Windows runners.
+
+  describe("composing while the grid changes shape", () => {
+    const sheet = `글\n\n${FENCE}sheet\n항목 | 메모\n가 | old\n나 | x\n${FENCE}\n`;
+    const acts: [string, string][] = [
+      ["adding a row", 'button[data-act="addrow"]'],
+      ["adding a column", 'button[data-act="addcol"]'],
+      ["deleting another row", 'button[data-act="delrow"][data-i="2"]'],
+      ["deleting a column", 'button[data-act="delcol"][data-i="0"]'],
+      ["switching to the source", 'button[data-act="raw"]'],
+    ];
+    for (const [name, sel] of acts) {
+      it(`writes the text being composed before ${name}`, () => {
+        const v = mount(sheet, sheet.length);
+        const memo = cells(v)[3];
+        memo.focus();
+        memo.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        type(memo, "한글");
+        v.dom.querySelector<HTMLButtonElement>(sel)!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        expect(v.state.doc.toString()).toContain("한글");
+        expect(v.state.doc.toString()).not.toContain("old");
+      });
+    }
+  });
+
+  describe("line breaks in a cell (FR-EDT-12)", () => {
+    const multi = `${FENCE}sheet\n항목 | 메모\n가 | 첫<br/>둘\n나 | =1+1\n${FENCE}\n`;
+
+    it("shows <br> as a line break and leaves the cell as written when it is not changed", () => {
+      const v = mount(multi, multi.length);
+      const memo = cells(v)[3];
+      expect(memo.value).toBe("첫\n둘");
+      for (const c of cells(v)) {
+        c.focus();
+        c.dispatchEvent(new Event("input", { bubbles: true }));
+        c.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      }
+      flushSheetEdits(v, true);
+      expect(v.state.doc.toString()).toBe(multi);
+    });
+
+    it("keeps Shift+Enter for a new line, stored as <br>; Enter goes below", () => {
+      const v = mount(multi, multi.length);
+      const memo = cells(v)[3];
+      memo.focus();
+      const shift = new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true });
+      memo.dispatchEvent(shift);
+      expect(shift.defaultPrevented).toBe(false);
+      type(memo, "첫\n둘\n셋");
+      const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      memo.dispatchEvent(enter);
+      expect(enter.defaultPrevented).toBe(true);
+      expect(v.state.doc.toString()).toBe(multi.replace("첫<br/>둘", "첫<br>둘<br>셋"));
+      expect(document.activeElement).toBe(cells(v)[5]);
+    });
+
+    it("refuses a line break in a formula", () => {
+      const v = mount(multi, multi.length);
+      const f = cells(v)[5];
+      f.focus();
+      expect(f.value).toBe("=1+1");
+      const shift = new KeyboardEvent("keydown", { key: "Enter", shiftKey: true, bubbles: true, cancelable: true });
+      f.dispatchEvent(shift);
+      expect(shift.defaultPrevented).toBe(true);
+    });
+
+    it("random sheets stay the same to the byte when every cell is entered and left", () => {
+      let seed = 5;
+      const rand = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff), seed / 0x7fffffff);
+      const parts = ["가", "a", " ", "\\|", "\\\\", "<br>", "<br/>", "<BR>", "<br />", "{^}", "=1+1", "=A1", "1,000", "'=x", "**b**"];
+      const pick = () => parts[Math.floor(rand() * parts.length)];
+      for (let n = 0; n < 30; n++) {
+        const width = 1 + Math.floor(rand() * 3);
+        const row = () => Array.from({ length: width }, () => pick() + (rand() < 0.5 ? pick() : "")).join(rand() < 0.5 ? " | " : "|");
+        const body = ["항목 | 값", ...Array.from({ length: 1 + Math.floor(rand() * 3) }, row)].join("\n");
+        const sheet = `글\n\n${FENCE}sheet\n${body}\n${FENCE}\n`;
+        const v = mount(sheet, sheet.length);
+        for (const c of cells(v)) {
+          c.focus();
+          c.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+          c.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+        }
+        flushSheetEdits(v, true);
+        expect(v.state.doc.toString(), sheet).toBe(sheet);
+        v.destroy();
+        v.dom.remove();
+        view = null;
+      }
+    }, 30_000); // 30 random sheets: slow when every core runs a test file at once
+
+    it("moves up a row only from the cell's first line", () => {
+      const v = mount(multi, multi.length);
+      const memo = cells(v)[3];
+      memo.focus();
+      memo.setSelectionRange(memo.value.length, memo.value.length);
+      const inside = new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true });
+      memo.dispatchEvent(inside);
+      expect(inside.defaultPrevented).toBe(false);
+      memo.setSelectionRange(0, 0);
+      const out = new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true });
+      memo.dispatchEvent(out);
+      expect(out.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(cells(v)[1]);
+    });
+  });
+
+  describe("numbers are not wrapped (FR-EDT-13)", () => {
+    const widths = (v: EditorView) => [...v.dom.querySelectorAll<HTMLElement>("colgroup col")].map((c) => parseFloat(c.style.width));
+
+    it("marks a number's cell, sizer included, and makes its column wide enough for the total", () => {
+      // jsdom measures a line as 0.6em a character: "1,000,000" (the total) is wider than "500000".
+      const d = `${FENCE}sheet\n항목 | 금액 | 메모\n가 | 500000 | 글\n나 | 500000 | 글\n${FENCE}\n`;
+      const v = mount(d, d.length);
+      const amount = cells(v)[4];
+      expect(amount.classList.contains("num")).toBe(true);
+      expect(amount.parentElement!.classList.contains("num")).toBe(true);
+      expect(cells(v)[5].parentElement!.classList.contains("num")).toBe(false);
+      expect(v.dom.querySelector("tr.cm-sheet-total")!.textContent).toContain("1,000,000");
+      expect(widths(v)[2]).toBeGreaterThanOrEqual(Math.ceil("1,000,000".length * 13 * 0.6 + 14));
+    });
+
+    it("widens a formula's column while another cell is typed in", () => {
+      const d = `${FENCE}sheet\n항목 | 수량 | 금액\n가 | 1 | =B2*1000\n${FENCE}\n`;
+      const v = mount(d, d.length);
+      const before = widths(v)[3];
+      const qty = cells(v)[4];
+      qty.focus();
+      type(qty, "123456789");
+      expect(cells(v)[5].value).toBe("123,456,789,000");
+      expect(widths(v)[3]).toBeGreaterThan(before);
+      expect(widths(v)[3]).toBeGreaterThanOrEqual(Math.ceil("123,456,789,000".length * 13 * 0.6 + 14));
+    });
+  });
 });
 
 describe("where a grid is scrolled", () => {

@@ -389,7 +389,7 @@ describe("ending the app while a note is being saved", () => {
   });
 
   describe("with a sheet cell still being composed", () => {
-    const cell = () => host.querySelectorAll<HTMLInputElement>("input.cm-sheet-cell")[2];
+    const cell = () => host.querySelectorAll<HTMLTextAreaElement>("textarea.cm-sheet-cell")[2];
     const put = (value: string) => {
       cell().value = value;
       cell().dispatchEvent(new Event("input", { bubbles: true }));

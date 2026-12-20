@@ -183,6 +183,16 @@ describe("sheet block", () => {
     expect(html).toContain("&lt;img");
   });
 
+  it("breaks the line at <br> in a cell and lets no other tag through (FR-EDT-12)", () => {
+    const html = sheet("항목 | 메모\n a | 첫<br>둘<BR/>셋 <b>x</b>");
+    expect(html).toContain("첫<br>둘<br>셋 &lt;b&gt;x&lt;/b&gt;");
+  });
+
+  it("breaks the line at <br> in a markdown table cell (FR-EDT-13)", () => {
+    const html = noteToHtml("| a | b |\n| --- | --- |\n| 첫<br>둘 | x |\n");
+    expect(html).toMatch(/<td>첫<br\/?>둘<\/td>/);
+  });
+
   it("marks error cells and error totals", () => {
     const html = sheet("항목 | 값\n a | =1/0\n b | 2");
     expect(html).toContain('class="err"');

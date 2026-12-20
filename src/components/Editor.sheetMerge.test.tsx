@@ -28,7 +28,7 @@ const view = () => EditorView.findFromDOM(host.querySelector(".cm-editor") as HT
 const text = () => view().state.doc.toString();
 const modal = (label: string) => [...host.querySelectorAll<HTMLButtonElement>(".modal button")].find((b) => b.textContent === label)!;
 const toasts = () => useApp.getState().toasts.map((t) => t.message);
-const cell = (r: number, c: number) => host.querySelector<HTMLInputElement>(`input[data-r="${r}"][data-c="${c}"]`)!;
+const cell = (r: number, c: number) => host.querySelector<HTMLTextAreaElement>(`textarea[data-r="${r}"][data-c="${c}"]`)!;
 const merge = (c: number) =>
   act(async () => {
     cell(1, c).focus();

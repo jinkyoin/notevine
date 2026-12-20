@@ -63,7 +63,7 @@ function paste(data: Record<string, string>, files: File[] = [], target: Element
 const text = () => view.state.doc.toString();
 /** The text with the cursor shown. */
 const shown = () => `${text().slice(0, view.state.selection.main.head)}⎮${text().slice(view.state.selection.main.head)}`;
-const gridValues = () => [...view.dom.querySelectorAll<HTMLInputElement>("input.cm-sheet-cell")].map((i) => i.value);
+const gridValues = () => [...view.dom.querySelectorAll<HTMLTextAreaElement>("textarea.cm-sheet-cell")].map((i) => i.value);
 
 afterEach(() => {
   view.destroy();
@@ -78,7 +78,7 @@ describe("pasting an Excel table", () => {
     expect(paste(EXCEL).defaultPrevented).toBe(true);
     expect(shown()).toBe(`${SHEET}\n⎮`);
     expect(gridValues()).toEqual(["품목", "수량", "노트", "3", "펜", "1,000"]);
-    expect([...view.dom.querySelectorAll(".cm-sheet-head input")].map((i) => (i as HTMLInputElement).value)).toEqual(["품목", "수량"]);
+    expect([...view.dom.querySelectorAll(".cm-sheet-head textarea")].map((i) => (i as HTMLTextAreaElement).value)).toEqual(["품목", "수량"]);
     expect(view.dom.querySelector(".cm-sheet-total")?.textContent).toBe("합계1,003");
   });
 
@@ -195,7 +195,7 @@ describe("what is pasted as before", () => {
   it("in a cell of a sheet: left to the cell's own input", () => {
     open("```sheet\n가 | 나\n1 | 2\n```\n\n⎮");
     const before = text();
-    const input = view.dom.querySelector<HTMLInputElement>("input.cm-sheet-cell")!;
+    const input = view.dom.querySelector<HTMLTextAreaElement>("textarea.cm-sheet-cell")!;
     expect(input).not.toBeNull();
     expect(paste(EXCEL, [], input).defaultPrevented).toBe(false);
     expect(text()).toBe(before);

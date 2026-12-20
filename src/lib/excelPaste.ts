@@ -56,15 +56,26 @@ function readTable(table: HTMLTableElement): string[][] {
 }
 
 /**
- * The text of a cell on one line, as a sheet cell holds it: line breaks become spaces. White space in the
- * source counts as in HTML (Excel wraps long text there); spaces typed in a row come as &nbsp; and are kept.
+ * The text of a cell as a sheet cell holds it. A line break typed in Excel (Alt+Enter) comes as <br> and is kept as `<br>`;
+ * other white space in the source counts as in HTML (Excel wraps long text there); spaces typed in a row come as &nbsp;
+ * and are kept. Lines are trimmed, empty ones at the start and end left out.
  */
 function cellText(td: HTMLTableCellElement): string {
-  for (const br of td.querySelectorAll("br")) br.replaceWith(" ");
-  const text = (td.textContent ?? "").replace(/[ \t\r\n\f]+/g, " ").replace(/\u00a0/g, " ").trim();
+  for (const br of td.querySelectorAll("br")) br.replaceWith(BREAK);
+  const lines = (td.textContent ?? "")
+    .replace(/[ \t\r\n\f]+/g, " ")
+    .replace(/\u00a0/g, " ")
+    .split(BREAK)
+    .map((l) => l.trim());
+  while (lines.length > 1 && lines[0] === "") lines.shift();
+  while (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  const text = lines.join("<br>");
   // Text in Excel (a formula's cell holds its result): the sheet must not calculate it. Marked as Excel does.
   return text.startsWith("=") ? `'${text}` : sheetText(text);
 }
+
+/** Stands for a <br> while the white space around it is made one: a character Excel's text can't hold. */
+const BREAK = "\uE000";
 
 /** The rows as a ```sheet block, without a line break at the end. */
 export function excelSheetBlock(rows: string[][]): string {
