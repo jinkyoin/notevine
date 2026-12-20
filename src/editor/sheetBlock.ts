@@ -706,7 +706,9 @@ class SheetGrid {
         this.pickTo = null;
         this.showPick();
       }
-      if (!cell || !this.dom.contains(cell.input) || !this.rows[cell.r]) return; // the row was deleted under the focus
+      // A cell of the grid before it was drawn anew (a row or column deleted, undo, an outside edit): the browser sends
+      // this as it takes the focused cell off the page, when the rows are already the new ones.
+      if (!cell || !this.dom.contains(cell.input) || this.inputs[cell.r]?.[cell.c] !== cell.input) return;
       const ev = evaluateSheet(this.rows);
       setField(cell.input, this.display(cell.r, cell.c, ev));
       this.mark(cell.input, cell.r, cell.c, ev, false);

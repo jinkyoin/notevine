@@ -543,7 +543,9 @@ class TableGrid {
     });
     d.addEventListener("focusout", (e) => {
       const cell = cellOf(e.target);
-      if (!cell || !this.cells[cell.r]) return;
+      // A cell of the grid before it was drawn anew (a row or column deleted, undo, an outside edit): the browser sends
+      // this as it takes the focused cell off the page, when the cells are already the new ones.
+      if (!cell || this.fields[cell.r]?.[cell.c] !== cell.field) return;
       const td = cell.field.closest("td");
       td?.classList.remove("cm-table-editing");
       (cell.field.nextElementSibling as HTMLElement).replaceChildren(formatted(this.stored(cell.r, cell.c)));

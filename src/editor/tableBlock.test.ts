@@ -25,6 +25,34 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+/**
+ * Redraws as a browser does: the focused cell gets a focusout as it is taken off the page (jsdom sends none). What its
+ * handler threw is returned.
+ */
+function redrawErrors(v: EditorView, act: () => void): string[] {
+  const table = v.dom.querySelector("table")!;
+  const replace = table.replaceChildren.bind(table);
+  let sent = 0;
+  table.replaceChildren = (...nodes) => {
+    const f = document.activeElement;
+    if (f && table.contains(f)) sent += Number(f.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    replace(...nodes);
+  };
+  const errors: string[] = [];
+  const onError = (e: ErrorEvent) => {
+    e.preventDefault();
+    errors.push(e.message);
+  };
+  window.addEventListener("error", onError);
+  try {
+    act();
+  } finally {
+    window.removeEventListener("error", onError);
+  }
+  expect(sent).toBeGreaterThan(0);
+  return errors;
+}
+
 function mount(doc: string, anchor = 0, links?: TableLinkEnv) {
   const extensions = [markdown({ base: markdownLanguage }), history(), tableBlock];
   if (links) extensions.push(tableLinks.of(links));
@@ -639,5 +667,37 @@ describe("where the focus goes when a change makes the table something else (FR-
     expect(document.activeElement).toBe(field(v, 0, 1));
     typeOn(v, "NEXT");
     expect(v.state.doc.toString()).toBe("앞\n\n| a | bNEXT |\n| --- | --- |\n\n뒤");
+  });
+});
+
+describe("the column of the focused cell goes away (FR-EDT-13)", () => {
+  const click = (v: EditorView, sel: string) => v.dom.querySelector<HTMLButtonElement>(sel)!.click();
+  const three = "앞\n\n| a | b | c |\n| --- | --- | --- |\n| x | y | z |\n\n뒤";
+  const two = "앞\n\n| a | b |\n| --- | --- |\n| x | y |\n\n뒤";
+
+  it.each([
+    [0, "앞\n\n| b | c |\n| --- | --- |\n| y | z |\n\n뒤"],
+    [1, "앞\n\n| a | c |\n| --- | --- |\n| x | z |\n\n뒤"],
+    [2, two],
+  ])("column %i deleted with × while the last one has the focus", (c, left) => {
+    const v = mount(three);
+    field(v, 1, 2).focus();
+    expect(redrawErrors(v, () => click(v, `button[data-act="delcol"][data-i="${c}"]`))).toEqual([]);
+    expect(v.state.doc.toString()).toBe(left);
+  });
+
+  it("an added column undone", () => {
+    const v = mount(two);
+    click(v, 'button[data-act="addcol"]');
+    field(v, 1, 2).focus();
+    expect(redrawErrors(v, () => undo(v))).toEqual([]);
+    expect(v.state.doc.toString()).toBe(two);
+  });
+
+  it("an outside edit", () => {
+    const v = mount(three);
+    field(v, 1, 2).focus();
+    expect(redrawErrors(v, () => v.dispatch({ changes: { from: 0, to: three.length, insert: two } }))).toEqual([]);
+    expect(v.state.doc.toString()).toBe(two);
   });
 });

@@ -15,6 +15,34 @@ vi.mock("../lib/sheetFormula", async (real) => {
   return { ...mod, evaluateSheet: vi.fn(mod.evaluateSheet) };
 });
 
+/**
+ * Redraws as a browser does: the focused cell gets a focusout as it is taken off the page (jsdom sends none). What its
+ * handler threw is returned.
+ */
+function redrawErrors(v: EditorView, act: () => void): string[] {
+  const table = v.dom.querySelector("table")!;
+  const replace = table.replaceChildren.bind(table);
+  let sent = 0;
+  table.replaceChildren = (...nodes) => {
+    const f = document.activeElement;
+    if (f && table.contains(f)) sent += Number(f.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    replace(...nodes);
+  };
+  const errors: string[] = [];
+  const onError = (e: ErrorEvent) => {
+    e.preventDefault();
+    errors.push(e.message);
+  };
+  window.addEventListener("error", onError);
+  try {
+    act();
+  } finally {
+    window.removeEventListener("error", onError);
+  }
+  expect(sent).toBeGreaterThan(0);
+  return errors;
+}
+
 function stateOf(doc: string) {
   const state = EditorState.create({ doc, extensions: markdown({ base: markdownLanguage }) });
   expect(ensureSyntaxTree(state, doc.length, 5000)).not.toBeNull();
@@ -327,6 +355,48 @@ describe("sheet widget", () => {
     input.focus();
     input.dataset.r = "9"; // the row no longer exists
     expect(() => input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }))).not.toThrow();
+  });
+
+  describe("the column of the focused cell goes away", () => {
+    const three = `${FENCE}sheet\n항목 | 수량 | 금액\n가 | 1 | =B2*1000000\n${FENCE}\n`;
+    const two = `${FENCE}sheet\n항목 | 수량\n가 | 1\n${FENCE}\n`;
+    const widths = (v: EditorView) => [...v.dom.querySelectorAll<HTMLElement>("colgroup col")].map((c) => c.style.width);
+    const same = (v: EditorView, text: string) => {
+      expect(v.state.doc.toString()).toBe(text);
+      const shown = widths(v);
+      const total = v.dom.querySelector("table")!.style.width;
+      v.destroy();
+      const fresh = mount(text, text.length);
+      expect(shown).toEqual(widths(fresh));
+      expect(total).toBe(fresh.dom.querySelector("table")!.style.width);
+    };
+
+    for (const [c, left] of [
+      [0, `${FENCE}sheet\n수량 | 금액\n1 | =A2*1000000\n${FENCE}\n`],
+      [1, `${FENCE}sheet\n항목 | 금액\n가 | =#참조*1000000\n${FENCE}\n`],
+      [2, two],
+    ] as const)
+      it(`column ${c + 1} deleted with × while the last one has the focus`, () => {
+        const v = mount(three, three.length);
+        cells(v)[5].focus();
+        expect(redrawErrors(v, () => v.dom.querySelectorAll<HTMLButtonElement>("button.cm-sheet-delcol")[c].click())).toEqual([]);
+        same(v, left);
+      });
+
+    it("an added column undone", () => {
+      const v = mount(two, two.length);
+      v.dom.querySelector<HTMLButtonElement>('button[data-act="addcol"]')!.click();
+      cells(v)[5].focus();
+      expect(redrawErrors(v, () => undo(v))).toEqual([]);
+      same(v, two);
+    });
+
+    it("an outside edit", () => {
+      const v = mount(three, three.length);
+      cells(v)[5].focus();
+      expect(redrawErrors(v, () => v.dispatch({ changes: { from: 0, to: three.length, insert: two } }))).toEqual([]);
+      same(v, two);
+    });
   });
 
   it("keeps typed text when the grid goes away before the cell is left", async () => {
