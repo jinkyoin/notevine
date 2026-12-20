@@ -16,6 +16,8 @@ import { frontmatterFold } from "../editor/frontmatterFold";
 import { flushSheetEdits, hasSheetEdits, restoreSheetSpots, sheetBlock, sheetMergeEnv, sheetSpots, sheetTextNow } from "../editor/sheetBlock";
 import { registerShownNote } from "../lib/shownNotes";
 import { queryBlock } from "../editor/queryBlock";
+import { headingFold } from "../editor/headingFold";
+import { setOutlineHost } from "../lib/outlineHost";
 import { excelPaste } from "../editor/excelPaste";
 import { attachments, dropFilesOn, linkFor, TREE_DRAG_TYPE } from "../editor/attachments";
 import { webImages } from "../editor/webImages";
@@ -228,6 +230,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     let docTimer: number | undefined;
     let unregisterRescue = () => {};
     let unregisterShown = () => {};
+    let unregisterOutline = () => {};
     // The right pane leaves the shared hooks alone: they belong to the main editor.
     const { setDocText, setEditText, setEditorApi } = side
       ? { setDocText: () => {}, setEditText: () => {}, setEditorApi: () => {} }
@@ -426,6 +429,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
               livePreviewTheme,
               colorSpans,
               frontmatterFold,
+              headingFold({ memoryKey: () => memoryKey }),
               sheetBlock,
               queryBlock,
               sheetMergeEnv.of({
@@ -538,6 +542,10 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           }),
         });
         viewRef.current = view;
+        // The outline panel follows the main editor (SCR-31).
+        if (!side && scrollEl) {
+          unregisterOutline = setOutlineHost({ path, view, scroller: scrollEl, pinned: () => pinned.current, readMode: () => readModeRef.current });
+        }
         // If this editor's area fails to render, its unsaved text is kept aside at once (P6).
         unregisterRescue = registerOpenEditor(() => {
           const v = view;
@@ -738,6 +746,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       unsubscribeNotes();
       unregisterRescue();
       unregisterShown();
+      unregisterOutline();
       setFlushEditor(async () => {}, side);
       viewRef.current = null;
       setReadText(null);

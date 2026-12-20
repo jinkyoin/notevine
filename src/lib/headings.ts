@@ -1,4 +1,5 @@
 // [[노트#제목]]·[[노트#^블록]] 링크가 가리키는 곳 찾기. 코드 블록과 맨 위 속성(frontmatter) 안의 #은 제목이 아니다.
+import { fenceScanner } from "./fence";
 import { splitFrontmatter } from "./frontmatter";
 
 /** Heading text as links compare it: no markdown marks, spaces collapsed, case ignored. */
@@ -16,20 +17,15 @@ function bodyLines(text: string): { line: number; text: string }[] {
   const { bodyStart } = splitFrontmatter(text);
   const lines = text.split(/\r?\n/);
   const out: { line: number; text: string }[] = [];
-  let fence: string | null = null;
+  const isCode = fenceScanner();
   let offset = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const start = offset;
-    offset += line.length + 1;
+    // The line break is "\r\n" or "\n": count what is there, or the properties end is missed.
+    offset += line.length + (text[start + line.length] === "\r" ? 2 : 1);
     if (start < bodyStart) continue;
-    const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-    if (f) {
-      if (fence === null) fence = f[1][0];
-      else if (f[1][0] === fence) fence = null;
-      continue;
-    }
-    if (fence === null) out.push({ line: i, text: line });
+    if (!isCode(line)) out.push({ line: i, text: line });
   }
   return out;
 }

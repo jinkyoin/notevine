@@ -9,6 +9,7 @@ import { findNode } from "./lib/tree";
 import { requestStartClone } from "./lib/startClone";
 import type { FolderMode } from "./store";
 import { fetchAllWebImages } from "./webImageFetch";
+import { outlineCommands } from "./outlineCommands";
 
 import { tx } from "./i18n";
 const st = () => useApp.getState();
@@ -31,6 +32,7 @@ const noModal = () => hasVault() && (!st().modal || st().modal === "palette") &&
 
 export function registerAppCommands(): () => void {
   return registerCommands([
+    ...outlineCommands(),
     { id: "note.new", title: tx("새 노트 (템플릿 선택)"), keys: "Ctrl+N", when: noModal, run: () => st().setModal("template") },
     {
       id: "note.insertTemplate",
