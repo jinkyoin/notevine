@@ -11,5 +11,8 @@ export const breaksToLines = (text: string): string => text.replace(BR, "\n");
 /** The text typed in a cell's field as stored: each line break becomes `<br>`. */
 export const linesToBreaks = (text: string): string => text.replace(/\r\n?|\n/g, "<br>");
 
+/** A cell's stored text without the blank lines at its ends (a cell copied in a spreadsheet comes with one at its end). */
+export const trimBreaks = (text: string): string => text.replace(/^(?:\s*<br\s*\/?>)+\s*|\s*(?:<br\s*\/?>\s*)+$/gi, "");
+
 /** In HTML already escaped (`&lt;br&gt;`), the `<br>` of a cell made a line break again. Nothing else can come through. */
 export const escapedBreaks = (html: string): string => html.replace(/&lt;br\s*\/?&gt;/gi, "<br>");

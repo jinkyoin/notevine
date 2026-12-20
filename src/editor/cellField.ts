@@ -27,8 +27,15 @@ export function syncSizer(field: HTMLTextAreaElement) {
   const sizer = field.previousElementSibling;
   // The zero-width space gives a last empty line its height.
   if (sizer) sizer.textContent = field.value + "​";
-  // The text grows before the cell does: the field must not stay scrolled down a line.
-  if (field.scrollTop) field.scrollTop = 0;
+}
+
+/**
+ * For a grid's `scroll` events (capturing: they don't bubble). The text grows before the cell does: a field must not stay
+ * scrolled down a line. Not asked while typing, which would lay a large sheet out once more at every key.
+ */
+export function keepTop(e: Event) {
+  const field = e.target;
+  if (field instanceof HTMLTextAreaElement && field.scrollTop) field.scrollTop = 0;
 }
 
 /** Shows the stored text `text` in the field: `<br>` as a line break. */
@@ -77,7 +84,7 @@ export function onEdgeLine(field: HTMLTextAreaElement, up: boolean): boolean {
  * A grid's font as a canvas takes it (`css`, `bold` for the heading at 600, `heavy` for the total row at 700) and the
  * width of one digit in each as numbers are drawn (tabular-nums: every digit as wide), 0 where it couldn't be measured.
  */
-type Font = { css: string; bold: string; heavy: string; size: number; digit: [number, number, number] };
+export type Font = { css: string; bold: string; heavy: string; size: number; digit: [number, number, number] };
 let ctx: CanvasRenderingContext2D | null | undefined;
 
 /**
@@ -103,6 +110,8 @@ export function gridFont(host: HTMLElement = document.body, cls = "cm-sheet"): F
   probe.remove();
   return { css: `${size}px ${family}`, bold: `600 ${size}px ${family}`, heavy: `700 ${size}px ${family}`, size, digit };
 }
+
+export const sameFont = (a: Font, b: Font) => JSON.stringify(a) === JSON.stringify(b);
 
 /** Room around a cell's text: its padding (6px each side) and the focus ring. */
 const ROOM = 14;

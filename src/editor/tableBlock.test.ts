@@ -585,6 +585,49 @@ describe("going into the text of a row written short (FR-EDT-13)", () => {
   });
 });
 
+describe("tables without outer bars (FR-EDT-13)", () => {
+  const doc = "앞\n\n품목 | 수량 | 단가\n--- | --- | ---\n사과 | 10 | 500\n배 |  | 700\n\n뒤";
+  const lines = (v: EditorView) => v.state.doc.toString().split("\n").slice(2, 6);
+  const values = (v: EditorView) => fields(v).map((f) => f.value);
+
+  it.each([
+    [0, 0, "", ["|  | 수량 | 단가", "--- | --- | ---", "사과 | 10 | 500", "배 |  | 700"]],
+    [0, 2, "", ["품목 | 수량 |  |", "--- | --- | ---", "사과 | 10 | 500", "배 |  | 700"]],
+    [1, 0, "", ["품목 | 수량 | 단가", "--- | --- | ---", "|  | 10 | 500", "배 |  | 700"]],
+    [1, 0, "- 할 일", ["품목 | 수량 | 단가", "--- | --- | ---", "| - 할 일 | 10 | 500", "배 |  | 700"]],
+    [1, 0, "```", ["품목 | 수량 | 단가", "--- | --- | ---", "| ``` | 10 | 500", "배 |  | 700"]],
+  ])("cell %i, %i written as %j keeps the table and its columns", (r, c, text, want) => {
+    const v = mount(doc);
+    const now = values(v);
+    now[r * 3 + c] = text;
+    type(field(v, r, c), text);
+    leave(field(v, r, c));
+    settle(v);
+    expect(lines(v)).toEqual(want);
+    expect(values(v)).toEqual(now);
+    expect(gridTableText(lines(v))).toBe(true);
+  });
+
+  it("undo takes the added bar back with the text", () => {
+    const v = mount(doc);
+    type(field(v, 1, 0), "");
+    leave(field(v, 1, 0));
+    settle(v);
+    undo(v);
+    expect(v.state.doc.toString()).toBe(doc);
+  });
+
+  it("stays a table when a column is added, or the one before a blank cell is deleted", () => {
+    const v = mount(doc);
+    v.dom.querySelector<HTMLButtonElement>('button[data-act="addcol"]')!.click();
+    settle(v);
+    expect(values(v)).toEqual(["품목", "수량", "단가", "", "사과", "10", "500", "", "배", "", "700", ""]);
+    v.dom.querySelector<HTMLButtonElement>('button[data-act="delcol"][data-i="0"]')!.click();
+    settle(v);
+    expect(values(v)).toEqual(["수량", "단가", "", "10", "500", "", "", "700", ""]);
+  });
+});
+
 describe("where the focus goes when a change makes the table something else (FR-EDT-13)", () => {
   const click = (v: EditorView, sel: string) => v.dom.querySelector<HTMLButtonElement>(sel)!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   /** Types as the editor would at its cursor, or into the focused grid cell. */

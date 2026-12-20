@@ -4,7 +4,7 @@
 // Writing a cell changes only that cell's text in the source (src/lib/mdTable.ts): the rest of the table stays as it was
 // written, to the byte. Tables in quotes and lists, and those the grid could not show whole, stay text.
 // When the cursor is inside the table its source is shown instead, as with a sheet.
-import { type EditorState, type Extension, Facet, type Range, StateField } from "@codemirror/state";
+import { type EditorState, type Extension, Facet, type Range, StateField, type Transaction } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import { markdownLanguage } from "@codemirror/lang-markdown";
@@ -12,7 +12,8 @@ import { tx } from "../i18n";
 import { aligns, addCellEdit, type Align, cellEdit, cellToField, fieldToCell, gridSafe, type LineChange, type MdRow, newRowLine, padRow, removeCellEdit, splitRow } from "../lib/mdTable";
 import { safeInlineHtml, safeInlineHtmlMany } from "../lib/safeHtml";
 import { pinSheet, placePinned, revealCell } from "../lib/sheetBox";
-import { columnWidth, gridFont, makeField, onEdgeLine, setField, syncSizer } from "./cellField";
+import { columnWidth, gridFont, keepTop, makeField, onEdgeLine, sameFont, setField, syncSizer } from "./cellField";
+import { refitGrids } from "./gridFit";
 import { frontmatterEnd } from "./livePreview";
 import { resolveDest } from "./wikilinks";
 
@@ -43,16 +44,20 @@ export function findTables(state: EditorState): TableBlockRange[] {
     const first = state.doc.lineAt(node.from);
     const last = state.doc.lineAt(node.to);
     if (state.sliceDoc(first.from, node.from).trim() !== "" || node.to !== last.to) continue;
+    // Before its rows are split into cells, which a table of thousands would feel at every key.
+    if (tooBig(last.number - first.number, first.text)) continue;
     if (!gridShape(state.sliceDoc(first.from, last.to).split("\n"))) continue;
     out.push({ from: first.from, to: last.to });
   }
   return out;
 }
 
+/** Whether a table of `rows` rows (heading included) as wide as its heading is over the limit. */
+const tooBig = (rows: number, head: string) => rows * splitRow(head).cells.length > TABLE_GRID_MAX_CELLS;
+
 /** Whether a table's lines can be shown as a grid: read whole by parseLines, and not over the limit. */
 function gridShape(lines: string[]): boolean {
-  const parsed = parseLines(lines);
-  return !!parsed && (lines.length - 1) * parsed.head.cells.length <= TABLE_GRID_MAX_CELLS;
+  return !tooBig(lines.length - 1, lines[0]) && !!parseLines(lines);
 }
 
 /**
@@ -162,7 +167,7 @@ class TableGrid {
   }
 
   private get dirty() {
-    return this.cells.some((row, r) => row.some((t, c) => t !== this.base[r][c]));
+    return this.cells.some((row, r) => row.some((t, c) => t !== this.base[r][c] && kept(t) !== this.base[r][c]));
   }
 
   private button(text: string, act: string, title: string, index?: number) {
@@ -261,6 +266,14 @@ class TableGrid {
     this.table.style.width = `${parseFloat(this.table.style.width) + w - now}px`;
   }
 
+  /** See refitGrids. */
+  refit(force: boolean) {
+    const font = gridFont(this.view.dom, "cm-sheet cm-table");
+    if (!force && this.font && sameFont(font, this.font)) return;
+    this.font = font;
+    for (let c = 0; c < this.width(); c++) this.fitColumn(c, false);
+  }
+
   private focusCell(r: number, c: number, start: number | null = null, end: number | null = null) {
     const field = this.fields[r]?.[c];
     if (!field) return;
@@ -303,11 +316,11 @@ class TableGrid {
   /** The changes writing the cells that differ from the source, in `block` (whose lines are this.lines). */
   private edits(block: TableBlockRange): LineChange[] {
     const changes: LineChange[] = [];
+    const written = writeCells(this.lines, this.cells, this.base);
     let start = block.from;
     this.lines.forEach((line, n) => {
-      const r = n === 0 ? 0 : n - 1; // the delimiter row (n = 1) holds no cells
       if (n !== 1) {
-        const next = rewriteRow(line, this.cells[r], this.base[r]);
+        const next = written[n];
         if (next !== line) {
           // Only what differs: the rest of the line is not touched, not even replaced by the same text.
           let a = 0;
@@ -331,6 +344,19 @@ class TableGrid {
     if (changes.length) this.view.dispatch({ changes, userEvent: "input.table" });
   }
 
+  /** Cell text not yet written into the document. */
+  get unwritten(): boolean {
+    return this.dirty;
+  }
+
+  /** See UnwrittenGrid (gridEdits.ts). */
+  appliedTo(state: EditorState, map: (pos: number) => number): Transaction | null {
+    const pos = this.locate();
+    const block = this.ownBlock(state, pos === null ? null : map(pos));
+    const changes = block && this.edits(block);
+    return changes?.length ? state.update({ changes, userEvent: "input.table" }) : null;
+  }
+
   /** The document changed under the widget (our own commit, undo, an outside edit). */
   sync(source: string) {
     const lines = source.split("\n");
@@ -338,7 +364,7 @@ class TableGrid {
     if (!parsed) return;
     const same = parsed.head.cells.length === this.width() && lines.length === this.lines.length;
     const fields = [parsed.head, ...parsed.body].map((row) => Array.from({ length: parsed.head.cells.length }, (_, c) => cellToField(row.cells[c]?.text ?? "")));
-    if (same && fields.every((row, r) => row.every((t, c) => t === this.cells[r][c]))) {
+    if (same && fields.every((row, r) => row.every((t, c) => t === this.cells[r][c] || t === kept(this.cells[r][c])))) {
       // Our own commit: the grid already shows this; keep the DOM (and the focus) as it is.
       this.lines = lines;
       this.parsed = parsed;
@@ -479,7 +505,7 @@ class TableGrid {
     } else if (act === "delrow" && i > 0) {
       this.change((lines) => lines.filter((_, n) => n !== i + 1));
     } else if (act === "delcol" && width > 1) {
-      this.change((lines) => lines.map((line) => apply(line, removeCellEdit(splitRow(line), i))));
+      this.change((lines) => lines.map((line, n) => apply(line, removeCellEdit(splitRow(line), i, n === 1))));
     }
   }
 
@@ -562,6 +588,7 @@ class TableGrid {
       const cell = cellOf(e.target);
       if (cell) typed(cell);
     });
+    d.addEventListener("scroll", keepTop, true);
     d.addEventListener("compositionstart", () => {
       this.composing = true;
     });
@@ -616,6 +643,31 @@ function rewriteRow(line: string, cells: string[], base: string[]): string {
   return line;
 }
 
+/** `line` with a bar before its first cell, if it has none. */
+const barred = (line: string) => (splitRow(line).cells[0]?.from === 0 ? `| ${line}` : line);
+
+/** A cell's typed text as it comes back once written. */
+const kept = (text: string) => cellToField(fieldToCell(text));
+
+/**
+ * The table's `lines` with the cells that differ from `base` written into them. Should that not read back as the same
+ * cells of one table (a row begun like a list, say), the rows changed get a bar before their first cell.
+ */
+function writeCells(lines: string[], cells: string[][], base: string[][]): string[] {
+  const row = (n: number) => (n === 0 ? 0 : n - 1); // the delimiter row (n = 1) holds no cells
+  const next = lines.map((line, n) => (n === 1 ? line : rewriteRow(line, cells[row(n)], base[row(n)])));
+  const whole = (out: string[]) =>
+    gridTableText(out) &&
+    out.every((line, n) => {
+      if (n === 1 || line === lines[n]) return true;
+      const have = splitRow(line).cells;
+      return cells[row(n)].every((t, c) => cellToField(have[c]?.text ?? "") === kept(t));
+    });
+  if (whole(next)) return next;
+  const safe = next.map((line, n) => (line === lines[n] ? line : barred(line)));
+  return whole(safe) ? safe : next;
+}
+
 const grids = new WeakMap<HTMLElement, TableGrid>();
 const liveTables = new WeakMap<EditorView, Set<TableGrid>>();
 
@@ -623,6 +675,9 @@ const liveTables = new WeakMap<EditorView, Set<TableGrid>>();
 export function flushTableEdits(view: EditorView, closing = false) {
   for (const grid of [...(liveTables.get(view) ?? [])]) grid.commit(closing);
 }
+
+/** The grids with cell text not yet written into the document (see gridEdits.ts). */
+export const unwrittenTables = (view: EditorView) => [...(liveTables.get(view) ?? [])].filter((grid) => grid.unwritten);
 
 class TableWidget extends WidgetType {
   constructor(
@@ -675,4 +730,4 @@ const tables = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
-export const tableBlock: Extension = tables;
+export const tableBlock: Extension = [tables, refitGrids((view) => liveTables.get(view) ?? [])];

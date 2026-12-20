@@ -13,10 +13,11 @@ import { noteTitle } from "../lib/tree";
 import type { SheetSpot } from "../lib/sheetBox";
 import { frontmatterEnd, livePreview, livePreviewTheme } from "../editor/livePreview";
 import { frontmatterFold } from "../editor/frontmatterFold";
-import { flushSheetEdits, hasSheetEdits, restoreSheetSpots, sheetBlock, sheetMergeEnv, sheetSpots, sheetTextNow } from "../editor/sheetBlock";
+import { flushGrids, gridTextNow, hasGridEdits } from "../editor/gridEdits";
+import { restoreSheetSpots, sheetBlock, sheetMergeEnv, sheetSpots } from "../editor/sheetBlock";
 import { registerShownNote } from "../lib/shownNotes";
 import { queryBlock } from "../editor/queryBlock";
-import { flushTableEdits, tableBlock, tableLinks, type TableLinkEnv } from "../editor/tableBlock";
+import { tableBlock, tableLinks, type TableLinkEnv } from "../editor/tableBlock";
 import { tableBreak } from "../editor/tableEnter";
 import { excelPaste } from "../editor/excelPaste";
 import { attachments, dropFilesOn, linkFor, TREE_DRAG_TYPE } from "../editor/attachments";
@@ -64,12 +65,6 @@ function minimalChange(a: string, b: string) {
 type SaveState = "saved" | "dirty" | "saving" | "error";
 
 let historyWarned = false;
-
-/** Text typed into a sheet or table cell and not yet left, written into the note (see flushSheetEdits). */
-function flushGrids(view: EditorView, closing = false) {
-  flushSheetEdits(view, closing);
-  flushTableEdits(view, closing);
-}
 
 /** Cursor and scroll of notes shown before (and of their sheets), so going back to a tab finds them as they were. */
 const viewMemory = new Map<string, { anchor: number; head: number; top: number; sheets: SheetSpot[] }>();
@@ -574,10 +569,10 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           root,
           path,
           side,
-          text: () => sheetTextNow(shownView),
+          text: () => gridTextNow(shownView),
           connected: () => !disposed && shownView.dom.isConnected,
           focused: () => shownView.dom.contains(document.activeElement),
-          pending: () => saver.pending() || hasSheetEdits(shownView),
+          pending: () => saver.pending() || hasGridEdits(shownView),
         });
         // An empty note is for writing, not reading.
         if (!text.slice(frontmatterEnd(view.state)).trim() && readModeRef.current) setReadMode(false);

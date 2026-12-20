@@ -3,7 +3,7 @@
 // Cells write to the note only when a cell is left (blur, Enter, Tab) and its content actually changed;
 // while typing (and never during IME composition) only the grid's own results and totals update.
 // A cell's text wraps at its column's width and Shift+Enter breaks a line in it, stored as `<br>` (cellField.ts).
-import { ChangeSet, type EditorState, type Extension, Facet, type Range, StateField, type Transaction, type TransactionSpec } from "@codemirror/state";
+import { type EditorState, type Extension, Facet, type Range, StateField, type Transaction, type TransactionSpec } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import { displayCell, formatNumber, parseSheet, serializeSheet, totalsOf, type Total } from "../lib/sheet";
@@ -11,8 +11,9 @@ import { columnLetters, deleteColumnRefs, evaluateSheet, shiftFormulaRows, type 
 import { cellText, deleteRow, mergeCells, mergeEnd, mergeQuestion, mergeRange, mergeTops, unmergeCells } from "../lib/sheetMerge";
 import { pinSheet, placePinned, placeTall, revealCell, type SheetSpot } from "../lib/sheetBox";
 import { tx } from "../i18n";
-import { breaksToLines } from "../lib/cellBreak";
-import { columnWidth, fieldText, gridFont, makeField, onEdgeLine, setField, syncSizer } from "./cellField";
+import { breaksToLines, trimBreaks } from "../lib/cellBreak";
+import { columnWidth, fieldText, gridFont, keepTop, makeField, onEdgeLine, sameFont, setField, syncSizer } from "./cellField";
+import { refitGrids } from "./gridFit";
 
 export type SheetBlockRange = { from: number; to: number; bodyFrom: number; bodyTo: number };
 
@@ -170,7 +171,11 @@ class SheetGrid {
     value = cellText(value);
     const row = this.rows[r];
     // The same text with its line breaks spelled otherwise (`<br/>`, `<BR>`): the cell stays as written.
-    if (c < row.length && breaksToLines(row[c]) === breaksToLines(value)) return;
+    const same = () => c < row.length && breaksToLines(row[c]) === breaksToLines(value);
+    if (same()) return;
+    // A line break at its end (a cell copied in Excel has one) would make text of a number, and an error of a formula.
+    value = cellText(trimBreaks(value));
+    if (same()) return;
     if (c >= row.length) {
       if (value === "") return;
       while (row.length < c) row.push("");
@@ -285,6 +290,19 @@ class SheetGrid {
     if (w === now || (grow && w < now)) return;
     col.style.width = `${w}px`;
     this.table.style.width = `${parseFloat(this.table.style.width) + w - now}px`;
+  }
+
+  /** See refitGrids. */
+  refit(force: boolean) {
+    const font = gridFont();
+    if (!force && this.font && sameFont(font, this.font)) return;
+    this.font = font;
+    const ev = evaluateSheet(this.rows);
+    const totals = totalsOf(ev);
+    // The cell being typed in shows its own text (a formula, not its result).
+    const { at } = this;
+    const field = at && this.inputs[at.r]?.[at.c];
+    for (let c = 0; c < this.width(); c++) this.fitColumn(c, false, field && at.c === c ? { r: at.r, text: fieldText(field) } : undefined, ev, totals);
   }
 
   private button(text: string, act: string, title: string, index?: number) {
@@ -725,6 +743,7 @@ class SheetGrid {
       this.setCell(cell.r, cell.c, fieldText(cell.input));
       this.refresh({ r: cell.r, c: cell.c, text: fieldText(cell.input) });
     });
+    d.addEventListener("scroll", keepTop, true);
     d.addEventListener("compositionstart", () => {
       this.composing = true;
     });
@@ -804,29 +823,8 @@ export function flushSheetEdits(view: EditorView, closing = false) {
   for (const grid of [...(liveGrids.get(view) ?? [])]) grid.commit(closing);
 }
 
-/** True when a grid of this editor has cell text not yet written into the document. */
-export function hasSheetEdits(view: EditorView): boolean {
-  return [...(liveGrids.get(view) ?? [])].some((grid) => grid.unwritten);
-}
-
-/**
- * The note's text as the screen shows it now, for printing it (FR-EXP-01·02). Cell text not yet left
- * goes into the document as a save would put it (focus kept; the note is then saved as after any edit).
- * A cell in the middle of IME composition is left alone, so the syllable being typed is not broken:
- * its text so far is put into a copy of the document only. Nothing is written to disk here.
- */
-export function sheetTextNow(view: EditorView): string {
-  flushSheetEdits(view);
-  let state = view.state;
-  let changes = ChangeSet.empty(state.doc.length);
-  for (const grid of [...(liveGrids.get(view) ?? [])]) {
-    const tr = grid.appliedTo(state, (pos) => changes.mapPos(pos));
-    if (!tr) continue;
-    changes = changes.compose(tr.changes);
-    state = tr.state;
-  }
-  return state.doc.toString();
-}
+/** The grids with cell text not yet written into the document (see gridEdits.ts). */
+export const unwrittenSheets = (view: EditorView) => [...(liveGrids.get(view) ?? [])].filter((grid) => grid.unwritten);
 
 class SheetWidget extends WidgetType {
   constructor(
@@ -916,7 +914,7 @@ const sheets = StateField.define<Sheets>({
   provide: (f) => EditorView.decorations.from(f, (s) => s.deco),
 });
 
-export const sheetBlock: Extension = sheets;
+export const sheetBlock: Extension = [sheets, refitGrids((view) => liveGrids.get(view) ?? [])];
 
 /** Where the note's sheets are scrolled, to give back with `restoreSheetSpots` when the note opens again. */
 export const sheetSpots = (view: EditorView): SheetSpot[] => view.state.field(sheets).spots.map((s) => ({ ...s }));

@@ -54,6 +54,13 @@ describe("read view table cells (App.css)", () => {
     expect(rule(".note-view .sheet-block .num")).toContain("max-width: none;");
   });
 
+  it("wrap a sheet's numbers on paper: on one line they would push columns off it", () => {
+    const print = readFileSync("src/lib/printNote.css", "utf8");
+    const at = print.indexOf(".nv-print .note-view .sheet-block .num {");
+    expect(at).toBeGreaterThan(print.indexOf("@media print {")); // one class more than App.css's rule
+    expect(print.slice(at, print.indexOf("}", at))).toContain("white-space: normal;");
+  });
+
   it("give an empty cell a line's height", () => {
     expect(css).toContain(".note-view th:empty::after,\n.note-view td:empty::after {\n  content: \"\\200b\";");
   });

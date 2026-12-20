@@ -93,6 +93,16 @@ export function gridSafe(rows: MdRow[]): boolean {
 export type LineChange = { from: number; to: number; insert: string };
 
 /**
+ * A first cell the line can't start with: blank (the bar after it would then be the leading one, and every cell move a
+ * column to the left), or read as a list, heading, quote, code, HTML, formula, date or link definition, which ends the
+ * table there. Such a cell needs a `|` before it. In a row that has one, anything may follow.
+ */
+const needsBar = (text: string) => text === "" || /^(?:[-+*](?:\s|$)|#{1,6}(?:\s|$)|[<>]|```|~~~|\$\$|\d+[.)](?!\d)|\d{4}\.|([-*_])(?:\s*\1){2,}\s*$|\[[^[\]]+\]:)/.test(text);
+
+/** The same for a cell that is all there is in its line: `===` or `--` would also underline the row above, as a heading. */
+const aloneNeedsBar = (text: string) => needsBar(text) || /^(?:=+|-+)$/.test(text);
+
+/**
  * The change (positions in the line) writing `value` (a field's text) into cell `c` of `row`. A cell the row lacks is
  * added after its last one. Null when the cell already holds that text.
  */
@@ -101,11 +111,14 @@ export function cellEdit(row: MdRow, c: number, value: string): LineChange | nul
   const cell = row.cells[c];
   if (cell) {
     if (cellToField(cell.text) === cellToField(text)) return null;
-    if (cell.textFrom < cell.textTo) {
-      // Written right up to the bar after it (`|a|`), a last backslash would take that bar into the cell: a space keeps it.
-      const tight = cell.textTo === cell.to && cell.to < row.end && escapesNext(text);
-      return { from: cell.textFrom, to: cell.textTo, insert: tight ? `${text} ` : text };
-    }
+    // Without a bar before or after it, a blank cell at that end of the row would be no cell: it gets one.
+    const first = cell.from === 0 && (cell.to === row.end ? aloneNeedsBar : needsBar)(text);
+    const last = !row.trail && c === row.cells.length - 1 && text === "";
+    // Written right up to the bar after it (`|a|`), a last backslash would take that bar into the cell: a space keeps it.
+    const tight = cell.textTo === cell.to && cell.to < row.end && escapesNext(text);
+    const after = last ? " |" : tight ? " " : "";
+    if (first || last) return { from: first ? 0 : cell.textFrom, to: cell.textTo, insert: (first ? "| " : "") + text + after };
+    if (cell.textFrom < cell.textTo) return { from: cell.textFrom, to: cell.textTo, insert: text + after };
     // An empty cell: the text between spaces, with as many as fit.
     return { from: cell.from, to: cell.to, insert: ` ${text} ` };
   }
@@ -137,17 +150,24 @@ export function addCellEdit(row: MdRow, delimiter: boolean): LineChange {
   const text = delimiter ? "---" : "";
   if (row.trail) return { from: row.end, to: row.end, insert: ` ${text} |` };
   const at = row.cells.length ? row.cells[row.cells.length - 1].to : row.end;
-  return { from: at, to: at, insert: ` | ${text}` };
+  // A blank last cell needs the bar after it (see padRow).
+  return { from: at, to: at, insert: delimiter ? ` | ${text}` : " |  |" };
 }
 
 /** The change (in the line) taking cell `c` out of a table line, with one of the bars around it. Null: the row lacks it. */
-export function removeCellEdit(row: MdRow, c: number): LineChange | null {
+export function removeCellEdit(row: MdRow, c: number, delimiter = false): LineChange | null {
   const cell = row.cells[c];
   if (!cell) return null;
   const next = row.cells[c + 1];
   // Up to the next cell; for the last, from the end of the cell before it (or the bar ending this one).
-  if (next) return { from: cell.from, to: next.from, insert: "" };
+  // In a row without outer bars, the cell now at its end may need one (see needsBar and cellEdit).
+  if (next) {
+    // Of the delimiter row's cells only a single `-` can't start the line (a list).
+    const bar = delimiter ? next.text === "-" : (next.to === row.end ? aloneNeedsBar : needsBar)(next.text);
+    return { from: cell.from, to: next.from, insert: cell.from === 0 && bar ? "|" : "" };
+  }
   const prev = row.cells[c - 1];
-  if (prev) return { from: prev.to, to: cell.to, insert: "" };
-  return { from: cell.from, to: cell.to + (row.trail ? 1 : 0), insert: "" };
+  if (prev && !delimiter && !row.trail && prev.from === 0 && aloneNeedsBar(prev.text)) return { from: 0, to: cell.to, insert: `| ${prev.text} ` };
+  if (prev) return { from: prev.to + (!row.trail && prev.text === "" ? 1 : 0), to: cell.to, insert: "" };
+  return { from: cell.from, to: cell.to + (row.trail ? 1 : 0), insert: cell.from === 0 ? "|  |" : "" };
 }

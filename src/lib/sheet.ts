@@ -92,9 +92,12 @@ function columnTotal(grid: Evaluated[][], col: number): Total {
   return { kind: "sum", value: Number(sum.toFixed(10)) };
 }
 
+/** Made once: toLocaleString makes one at each call, which a sheet of many formulas feels at every key. */
+const NUMBER = new Intl.NumberFormat("en-US", { maximumFractionDigits: 10 });
+
 /** 1234567.5 → "1,234,567.5": thousands separators, up to 10 decimals, float noise removed. */
 export function formatNumber(n: number): string {
-  return Number(n.toFixed(10)).toLocaleString("en-US", { maximumFractionDigits: 10 });
+  return NUMBER.format(Number(n.toFixed(10)));
 }
 
 export function displayCell(e: Evaluated): string {

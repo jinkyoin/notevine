@@ -7,7 +7,8 @@ import { ensureSyntaxTree } from "@codemirror/language";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { parseSheet } from "../lib/sheet";
 import { evaluateSheet } from "../lib/sheetFormula";
-import { findSheetBlocks, flushSheetEdits, restoreSheetSpots, sheetBlock, sheetEdit, sheetSpots, sheetTextNow } from "./sheetBlock";
+import { findSheetBlocks, flushSheetEdits, restoreSheetSpots, sheetBlock, sheetEdit, sheetSpots } from "./sheetBlock";
+import { gridTextNow } from "./gridEdits";
 
 // Counted, to see how often typing in a cell evaluates the sheet (computeTotals evaluates it too).
 vi.mock("../lib/sheetFormula", async (real) => {
@@ -448,17 +449,17 @@ describe("sheet widget", () => {
     expect(v.state.doc.toString()).toBe(doc.replace("가 |", "한 |"));
   });
 
-  it("sheetTextNow (PDF, print) puts a cell not yet left into the note and reads it, focus kept", () => {
+  it("gridTextNow (PDF, print) puts a cell not yet left into the note and reads it, focus kept", () => {
     const v = mount(doc, doc.length);
     const name = cells(v)[2];
     name.focus();
     type(name, "최신글");
-    expect(sheetTextNow(v)).toBe(doc.replace("가 |", "최신글 |"));
+    expect(gridTextNow(v)).toBe(doc.replace("가 |", "최신글 |"));
     expect(v.state.doc.toString()).toBe(doc.replace("가 |", "최신글 |"));
     expect(document.activeElement).toBe(name);
   });
 
-  it("sheetTextNow reads a cell being composed without writing it or breaking the composition", () => {
+  it("gridTextNow reads a cell being composed without writing it or breaking the composition", () => {
     const two = `${doc}\n${FENCE}sheet\nx | y\n1 | 2\n${FENCE}\n`;
     const v = mount(two, 0);
     // A cell left with its text not written yet in the first grid, one being composed in the second.
@@ -470,7 +471,7 @@ describe("sheet widget", () => {
     second.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
     type(second, "한");
     const before = v.state.doc.toString();
-    const text = sheetTextNow(v);
+    const text = gridTextNow(v);
     expect(text).toBe(two.replace("1,000", "5").replace("1 | 2", "한 | 2"));
     // The document has no half-typed syllable, and the cell keeps the focus and its composition.
     expect(v.state.doc.toString()).toBe(before);
@@ -658,6 +659,62 @@ describe("sheet widget", () => {
       memo.dispatchEvent(out);
       expect(out.defaultPrevented).toBe(true);
       expect(document.activeElement).toBe(cells(v)[1]);
+    });
+  });
+
+  describe("line breaks at the ends of a cell are not stored", () => {
+    const sheet = (...rows: string[]) => `${FENCE}sheet\n${rows.join("\n")}\n${FENCE}\n`;
+    const d = sheet("품목 | 수량 | 금액", "가 | 2 | =B2*10", "나 | 3 | =B3*10");
+    const line = (v: EditorView, n: number) => v.state.doc.toString().split("\n")[n];
+    const total = (v: EditorView) => v.dom.querySelector("tr.cm-sheet-total")!.textContent;
+
+    it("a number or formula pasted with one stays a number or formula, also while still in the cell", () => {
+      const v = mount(d, d.length);
+      const [qty, sum] = [cells(v)[4], cells(v)[5]];
+      qty.focus();
+      type(qty, "1200\n");
+      expect(qty.value).toBe("1200\n"); // what is typed stays until the cell is left
+      expect(total(v)).toBe("합계1,20312,030");
+      sum.focus();
+      flushSheetEdits(v);
+      expect(line(v, 2)).toBe("가 | 1200 | =B2*10");
+      expect(qty.value).toBe("1200");
+      type(sum, "\n=B2*2\n\n");
+      cells(v)[0].focus();
+      flushSheetEdits(v);
+      expect(line(v, 2)).toBe("가 | 1200 | =B2*2");
+      expect(sum.value).toBe("2,400");
+    });
+
+    it("the break between two lines is stored once there is text after it", () => {
+      const v = mount(d, d.length);
+      const name = cells(v)[3];
+      name.focus();
+      type(name, "가\n");
+      flushSheetEdits(v); // a save in the middle of typing
+      expect(line(v, 2)).toBe("가 | 2 | =B2*10");
+      expect(document.activeElement).toBe(name);
+      expect(name.value).toBe("가\n");
+      type(name, "가\n\n나\n");
+      flushSheetEdits(v);
+      expect(line(v, 2)).toBe("가<br><br>나 | 2 | =B2*10");
+      type(name, "\n");
+      flushSheetEdits(v);
+      expect(line(v, 2)).toBe("|  | 2 | =B2*10 |");
+      type(name, "{^}\n");
+      flushSheetEdits(v);
+      expect(line(v, 2)).toBe("'{^} | 2 | =B2*10");
+    });
+
+    it("a cell written so elsewhere stays as it is until its text changes", () => {
+      const other = sheet("품목 | 수량", "가<br> | 2");
+      const v = mount(other, other.length);
+      const name = cells(v)[2];
+      name.focus();
+      type(name, name.value);
+      cells(v)[3].focus();
+      flushSheetEdits(v);
+      expect(v.state.doc.toString()).toBe(other);
     });
   });
 

@@ -132,6 +132,10 @@
     max-height: none;
     overflow: visible;
   }
+  /* Numbers too: kept on one line as on screen (App.css), a sheet of many would leave columns off the paper. */
+  .nv-print .note-view .sheet-block .num {
+    white-space: normal;
+  }
   .nv-print .sheet-box * {
     position: static !important;
   }
