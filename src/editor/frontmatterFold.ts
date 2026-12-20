@@ -15,7 +15,11 @@ class SummaryWidget extends WidgetType {
     return o.text === this.text && o.error === this.error;
   }
   toDOM(view: EditorView) {
-    const el = document.createElement("div");
+    // The space around the summary is padding of a wrapper, not margin: CodeMirror measures a block
+    // widget without its margins, and lines (and the heading fold marks beside them) would drift.
+    const box = document.createElement("div");
+    box.className = "cm-fm-box";
+    const el = box.appendChild(document.createElement("div"));
     el.className = this.error ? "cm-fm-summary error" : "cm-fm-summary";
     el.textContent = this.text;
     el.title = tx("클릭해서 YAML 편집");
@@ -24,7 +28,7 @@ class SummaryWidget extends WidgetType {
       view.dispatch({ selection: { anchor: Math.min(4, view.state.doc.length) } });
       view.focus();
     });
-    return el;
+    return box;
   }
   ignoreEvent() {
     return false;
@@ -89,12 +93,12 @@ export const frontmatterFold: Extension = [
       border: "1px solid transparent",
       borderRadius: "6px",
       padding: "3px 10px",
-      margin: "2px 0 8px",
       cursor: "pointer",
       whiteSpace: "nowrap",
       overflow: "hidden",
       textOverflow: "ellipsis",
     },
+    ".cm-fm-box": { padding: "2px 0 8px" },
     ".cm-fm-summary.error": { color: "var(--danger)", borderColor: "var(--danger)" },
     // Raw YAML: plain monospace, no markdown styling leaking in (e.g. setext headings).
     ".cm-fm-line, .cm-fm-line *": {

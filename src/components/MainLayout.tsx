@@ -1,4 +1,4 @@
-// SCR-02 메인 화면: 상단바 + 왼쪽 사이드바(파일·검색·아이디어) + 편집기 + 오른쪽 패널(속성·백링크·히스토리).
+// SCR-02 메인 화면: 상단바 + 왼쪽 사이드바(파일·검색·아이디어) + 편집기 + 오른쪽 패널(속성·목차·백링크·히스토리).
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { listen } from "@tauri-apps/api/event";
@@ -13,6 +13,7 @@ import { Explorer } from "./Explorer";
 import { Editor } from "./Editor";
 import { TabBar } from "./TabBar";
 import { Backlinks } from "./Backlinks";
+import { OutlinePanel } from "./OutlinePanel";
 import { RelocateDialog } from "./RelocateDialog";
 import { SearchPanel } from "./SearchPanel";
 import { TaskList } from "./TaskList";
@@ -368,6 +369,7 @@ export function MainLayout() {
             <div className="info-scroll">
               <AreaBoundary resetKey={openPath}>
                 {openPath && <PropertiesPanel />}
+                <OutlinePanel />
                 <Backlinks />
                 <HistoryPanel />
               </AreaBoundary>

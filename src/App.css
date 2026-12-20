@@ -4416,3 +4416,43 @@ body.nv-locked > *:not(.lock-screen) {
   padding: 0;
   list-style: none;
 }
+
+/* SCR-31 목차 패널: 제목을 수준별로 들여 보여 주고, 지금 보는 제목을 표시한다. 목록만 따로 스크롤한다. */
+.outline-list {
+  position: relative;
+  list-style: none;
+  margin: 0;
+  padding: 0 8px;
+  max-height: 40vh;
+  overflow: auto;
+}
+.outline-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  border-left: 2px solid transparent;
+  background: transparent;
+  padding: 3px 4px 3px 8px;
+  border-radius: 0 4px 4px 0;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.outline-item.lv1 {
+  color: var(--text);
+  font-weight: 500;
+}
+.outline-item:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.outline-item.on {
+  border-left-color: var(--accent);
+  color: var(--text);
+}
