@@ -1,12 +1,19 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { history, undo } from "@codemirror/commands";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { parseSheet } from "../lib/sheet";
+import { evaluateSheet } from "../lib/sheetFormula";
 import { findSheetBlocks, flushSheetEdits, restoreSheetSpots, sheetBlock, sheetEdit, sheetSpots, sheetTextNow } from "./sheetBlock";
+
+// Counted, to see how often typing in a cell evaluates the sheet (computeTotals evaluates it too).
+vi.mock("../lib/sheetFormula", async (real) => {
+  const mod = await real<typeof import("../lib/sheetFormula")>();
+  return { ...mod, evaluateSheet: vi.fn(mod.evaluateSheet) };
+});
 
 function stateOf(doc: string) {
   const state = EditorState.create({ doc, extensions: markdown({ base: markdownLanguage }) });
@@ -609,6 +616,49 @@ describe("sheet widget", () => {
       expect(cells(v)[5].value).toBe("123,456,789,000");
       expect(widths(v)[3]).toBeGreaterThan(before);
       expect(widths(v)[3]).toBeGreaterThanOrEqual(Math.ceil("123,456,789,000".length * 13 * 0.6 + 14));
+    });
+
+    it("shows a focused formula as text, wrapped, and its number again on focusout", () => {
+      const d = `${FENCE}sheet\n항목 | 값 | 합\n가 | 1 | =B2+B2+B2+B2+B2+B2+B2+B2+B2+B2+B2+B2+B2+B2+B2+B2\n${FENCE}\n`;
+      const v = mount(d, d.length);
+      const sum = cells(v)[5];
+      const isNum = () => sum.classList.contains("num") || sum.parentElement!.classList.contains("num");
+      expect(sum.classList.contains("num")).toBe(true);
+      const before = widths(v)[3];
+      sum.focus();
+      expect(sum.value.startsWith("=")).toBe(true);
+      expect(isNum()).toBe(false);
+      // Its column widens for the formula, up to 20em, past which it wraps.
+      expect(widths(v)[3]).toBe(20 * 13);
+      type(sum, `${sum.value}+1`);
+      expect(isNum()).toBe(false);
+      // Typing elsewhere refreshes every cell: the focused formula stays text.
+      sum.blur();
+      expect(sum.value).toBe("17");
+      expect(sum.classList.contains("num")).toBe(true);
+      expect(sum.parentElement!.classList.contains("num")).toBe(true);
+      expect(widths(v)[3]).toBe(before);
+    });
+
+    it("measures an amount in 원 as a number: its column is as wide as it, past 20em", () => {
+      const won = "111,111,111,111,111,111,111,111,111원";
+      const d = `${FENCE}sheet\n항목 | 금액\n가 | ${won}\n${FENCE}\n`;
+      const v = mount(d, d.length);
+      expect(cells(v)[3].classList.contains("num")).toBe(true);
+      expect(widths(v)[2]).toBeGreaterThanOrEqual(Math.ceil(won.length * 13 * 0.6 + 14));
+      expect(widths(v)[2]).toBeGreaterThan(20 * 13);
+    });
+
+    it("evaluates the sheet once per keystroke", () => {
+      const d = `${FENCE}sheet\n항목 | 수량 | 금액 | 세금\n가 | 1 | =B2*1000 | =C2/10\n나 | 2 | =B3*1000 | =C3/10\n${FENCE}\n`;
+      const v = mount(d, d.length);
+      const qty = cells(v)[5];
+      qty.focus();
+      const count = vi.mocked(evaluateSheet);
+      count.mockClear();
+      type(qty, "3");
+      expect(count).toHaveBeenCalledTimes(1);
+      expect(cells(v)[6].value).toBe("3,000");
     });
   });
 });

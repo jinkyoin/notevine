@@ -3157,6 +3157,8 @@ textarea.ai-instructions {
   text-align: right;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  /* Unwrapped, a number past the cells' 20em would run into the next cell: its column widens for it instead. */
+  max-width: none;
 }
 .note-view .sheet-block .err {
   color: var(--danger);

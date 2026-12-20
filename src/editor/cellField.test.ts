@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { columnWidth, NUMBER_TEXT } from "./cellField";
+import { parseNumber } from "../lib/sheetFormula";
 
 // SCR-04, FR-EDT-12, FR-EDT-13: how wide a grid's column is, and how the read view lays out a table's cells.
 const font = { css: "13px sans-serif", bold: "600 13px sans-serif", heavy: "700 13px sans-serif", size: 13, digit: [0, 0, 0] as [number, number, number] };
@@ -10,7 +11,14 @@ const font = { css: "13px sans-serif", bold: "600 13px sans-serif", heavy: "700 
 describe("columnWidth", () => {
   it("tells numbers as a cell shows them", () => {
     for (const n of ["0", "20", "1,000", "-3", "+2", "1,234.5", "12%", "(5)", ".5"]) expect(NUMBER_TEXT.test(n)).toBe(true);
-    for (const t of ["", "A1", "수량", "2026. 06. 22", "1 2", "#오류", "1,000원"]) expect(NUMBER_TEXT.test(t)).toBe(false);
+    for (const t of ["", "A1", "수량", "2026. 06. 22", "1 2", "#오류", "원", "1,000원 정도"]) expect(NUMBER_TEXT.test(t)).toBe(false);
+  });
+
+  it("takes every text the sheet counts as a number, 원 included, so no number cell is measured as text", () => {
+    for (const t of ["1,000원", "1,200 원", "-3,000원", "1000.5원", "0", "-12,345.67", "1234567"]) {
+      expect(parseNumber(t)).not.toBeNull();
+      expect(NUMBER_TEXT.test(t)).toBe(true);
+    }
   });
 
   it("wraps text past 20em but never a number: its column is as wide as it", () => {
@@ -40,6 +48,10 @@ describe("read view table cells (App.css)", () => {
     expect(cell).toContain("overflow-wrap: break-word;");
     expect(cell).not.toContain("overflow-wrap: anywhere;");
     expect(rule(".note-view .sheet-block .num")).toContain("white-space: nowrap;");
+  });
+
+  it("let a sheet's number widen its column past the cells' 20em instead of running into the next cell", () => {
+    expect(rule(".note-view .sheet-block .num")).toContain("max-width: none;");
   });
 
   it("give an empty cell a line's height", () => {

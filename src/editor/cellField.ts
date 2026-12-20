@@ -107,8 +107,11 @@ export function gridFont(host: HTMLElement = document.body, cls = "cm-sheet"): F
 /** Room around a cell's text: its padding (6px each side) and the focus ring. */
 const ROOM = 14;
 
-/** A number as a cell shows it (`1,234.5`, `-3`, `12%`): drawn with tabular digits and never wrapped (App.css `.num`). */
-export const NUMBER_TEXT = /^[-+]?\(?[\d,.]*\d[\d,.]*%?\)?$/;
+/**
+ * A number as a cell shows it (`1,234.5`, `-3`, `12%`, `1,200원`): drawn with tabular digits and never wrapped (App.css
+ * `.num`). It takes every text the sheet counts as a number (parseNumber), so no `.num` cell is measured as text.
+ */
+export const NUMBER_TEXT = /^[-+]?\(?[\d,.]*\d[\d,.]*%?\)?(?:\s*원)?$/;
 
 /**
  * The width of a column holding `texts` (stored text), in px: as wide as its longest line, from 4em to 20em, past which

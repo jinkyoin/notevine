@@ -62,7 +62,11 @@ export type Total = { kind: "none" } | { kind: "sum"; value: number } | { kind: 
  * any error cell makes it an error. Returns null when no column has a sum or error.
  */
 export function computeTotals(rows: string[][]): Total[] | null {
-  const grid = evaluateSheet(rows);
+  return totalsOf(evaluateSheet(rows));
+}
+
+/** computeTotals for a sheet already evaluated (the editor's grid evaluates it once per keystroke). */
+export function totalsOf(grid: Evaluated[][]): Total[] | null {
   const width = grid.reduce((w, r) => Math.max(w, r.length), 0);
   const totals: Total[] = [];
   for (let c = 0; c < width; c++) {

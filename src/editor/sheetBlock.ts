@@ -6,7 +6,7 @@
 import { ChangeSet, type EditorState, type Extension, Facet, type Range, StateField, type Transaction, type TransactionSpec } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
-import { computeTotals, displayCell, formatNumber, parseSheet, serializeSheet, type Total } from "../lib/sheet";
+import { displayCell, formatNumber, parseSheet, serializeSheet, totalsOf, type Total } from "../lib/sheet";
 import { columnLetters, deleteColumnRefs, evaluateSheet, shiftFormulaRows, type Evaluated } from "../lib/sheetFormula";
 import { cellText, deleteRow, mergeCells, mergeEnd, mergeQuestion, mergeRange, mergeTops, unmergeCells } from "../lib/sheetMerge";
 import { pinSheet, placePinned, placeTall, revealCell, type SheetSpot } from "../lib/sheetBox";
@@ -50,6 +50,12 @@ export function sheetEdit(state: EditorState, block: SheetBlockRange, rows: stri
 }
 
 const isFormula = (raw: string) => raw.trim().startsWith("=");
+
+/** Marks a cell as a number, its sizer too: drawn unwrapped with tabular digits, the row as high as that (App.css). */
+function setNum(input: HTMLTextAreaElement, num: boolean) {
+  input.classList.toggle("num", num);
+  input.parentElement?.classList.toggle("num", num);
+}
 
 /** What the total row shows under column `c`. */
 function totalText(totals: Total[], c: number): string {
@@ -255,7 +261,7 @@ class SheetGrid {
     };
     // The row numbers with their × (11px digits, a 12px button) and the column of "+".
     let total = add(Math.ceil(String(this.rows.length).length * 7 + 32));
-    const totals = computeTotals(this.rows);
+    const totals = totalsOf(ev);
     for (let c = 0; c < width; c++) total += add(this.columnOf(c, ev, undefined, totals));
     total += add(28);
     this.table.style.width = `${total}px`;
@@ -263,7 +269,7 @@ class SheetGrid {
   }
 
   /** Column `c`'s width for its cells as shown (results, not formulas) and its total, drawn heavier. */
-  private columnOf(c: number, ev: Evaluated[][], at?: { r: number; text: string }, totals = computeTotals(this.rows)) {
+  private columnOf(c: number, ev: Evaluated[][], at?: { r: number; text: string }, totals = totalsOf(ev)) {
     const texts = this.rows.map((_, r) => (at?.r === r ? at.text : this.tops[r][c] === r ? this.display(r, c, ev) : ""));
     texts.push(totals ? totalText(totals, c) : "");
     const last = texts.length - 1;
@@ -271,11 +277,11 @@ class SheetGrid {
   }
 
   /** Sets column `c` to the width its text needs now. `grow`: only wider (while typing, the text would jump about). */
-  private fitColumn(c: number, grow: boolean, at?: { r: number; text: string }, ev = evaluateSheet(this.rows)) {
+  private fitColumn(c: number, grow: boolean, at?: { r: number; text: string }, ev = evaluateSheet(this.rows), totals = totalsOf(ev)) {
     const col = this.table.querySelector("colgroup")?.children[c + 1] as HTMLElement | undefined;
     if (!col || !this.font) return;
     const now = parseFloat(col.style.width);
-    const w = this.columnOf(c, ev, at);
+    const w = this.columnOf(c, ev, at, totals);
     if (w === now || (grow && w < now)) return;
     col.style.width = `${w}px`;
     this.table.style.width = `${parseFloat(this.table.style.width) + w - now}px`;
@@ -290,18 +296,15 @@ class SheetGrid {
     return b;
   }
 
-  private mark(input: HTMLTextAreaElement, r: number, c: number, ev: Evaluated[][]) {
+  /** `editing`: the cell is focused, so a formula shows itself (focusin) and is text, not its number. */
+  private mark(input: HTMLTextAreaElement, r: number, c: number, ev: Evaluated[][], editing = input === document.activeElement) {
     const e = ev[r][c];
     input.classList.toggle("err", e.kind === "error");
-    const num = r > 0 && e.kind === "number";
-    input.classList.toggle("num", num);
-    // The sizer too: a number is drawn unwrapped with tabular digits, and the row is as high as that (App.css).
-    input.parentElement?.classList.toggle("num", num);
+    setNum(input, r > 0 && e.kind === "number" && !(editing && isFormula(this.rows[r]?.[c] ?? "")));
   }
 
-  private totalRow(width: number) {
+  private totalRow(width: number, totals = totalsOf(evaluateSheet(this.rows))) {
     const tr = el("tr", "cm-sheet-total");
-    const totals = computeTotals(this.rows);
     if (!totals) {
       tr.hidden = true;
       return tr;
@@ -315,12 +318,16 @@ class SheetGrid {
     return tr;
   }
 
-  /** While typing: recompute results and totals on screen only (the focused cell keeps its text). */
-  private refresh() {
+  /**
+   * While typing: recompute results and totals on screen only (the focused cell keeps its text). The sheet is evaluated
+   * once for all of it. `at`: the cell typed in, whose column widens for its text.
+   */
+  private refresh(at?: { r: number; c: number; text: string }) {
     const ev = evaluateSheet(this.rows);
+    const totals = totalsOf(ev);
     const active = document.activeElement;
     // Columns whose results or total the typing may have changed: they widen for them (numbers don't wrap).
-    const changed = new Set<number>();
+    const changed = new Set<number>(at ? [at.c] : []);
     this.inputs.forEach((cells, r) =>
       cells.forEach((input, c) => {
         if (!input) return;
@@ -333,11 +340,11 @@ class SheetGrid {
       }),
     );
     const old = this.table.querySelector("tr.cm-sheet-total");
-    const total = this.totalRow(this.width());
+    const total = this.totalRow(this.width(), totals);
     const was = old ? [...old.children].map((td) => td.textContent) : [];
     [...total.children].forEach((td, i) => i > 0 && td.textContent !== was[i] && changed.add(i - 1));
     old?.replaceWith(total);
-    for (const c of changed) this.fitColumn(c, true, undefined, ev);
+    for (const c of changed) this.fitColumn(c, true, at?.c === c ? at : undefined, ev, totals);
     placePinned(this.box, this.table.querySelector("tr.cm-sheet-total") ?? undefined);
   }
 
@@ -682,6 +689,12 @@ class SheetGrid {
       this.locate();
       const raw = this.rows[cell.r]?.[cell.c] ?? "";
       setField(cell.input, raw); // a formula shows itself while focused
+      // ... as text: wrapped in a column widened for it (up to 20em), not a number cut on one line. focusout puts the
+      // number and the column back.
+      if (isFormula(raw)) {
+        setNum(cell.input, false);
+        this.fitColumn(cell.c, true, { r: cell.r, text: raw });
+      }
       this.at = { r: cell.r, c: cell.c };
       this.pickTo = null;
       this.showPick();
@@ -694,8 +707,10 @@ class SheetGrid {
         this.showPick();
       }
       if (!cell || !this.dom.contains(cell.input) || !this.rows[cell.r]) return; // the row was deleted under the focus
-      setField(cell.input, this.display(cell.r, cell.c, evaluateSheet(this.rows)));
-      this.fitColumn(cell.c, false);
+      const ev = evaluateSheet(this.rows);
+      setField(cell.input, this.display(cell.r, cell.c, ev));
+      this.mark(cell.input, cell.r, cell.c, ev, false);
+      this.fitColumn(cell.c, false, undefined, ev);
       if (this.composing) this.commitAfterComposition = true;
       // Removed from the page mid-update: detach() saves the text instead.
       else if (this.dom.isConnected) this.commit();
@@ -706,8 +721,7 @@ class SheetGrid {
       this.setPick(null);
       syncSizer(cell.input);
       this.setCell(cell.r, cell.c, fieldText(cell.input));
-      this.fitColumn(cell.c, true, { r: cell.r, text: fieldText(cell.input) });
-      this.refresh();
+      this.refresh({ r: cell.r, c: cell.c, text: fieldText(cell.input) });
     });
     d.addEventListener("compositionstart", () => {
       this.composing = true;
