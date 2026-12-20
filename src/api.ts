@@ -132,6 +132,44 @@ export interface LinkGraph {
 export interface NoteRef {
   path: string;
   title: string;
+  /** Other names from the `aliases` property (absent when none). */
+  aliases?: string[];
+}
+
+/** Where another note writes this note's name or alias as plain text (SCR-07). */
+export interface Mention {
+  path: string;
+  title: string;
+  line: number;
+  /** Byte offset in the line; with `text`, how the backend finds it again. */
+  at: number;
+  text: string;
+  /** What it becomes: `[[KYWA]]` or `[[정식이름|KYWA]]`. */
+  link: string;
+  before: string;
+  after: string;
+}
+
+export interface Mentions {
+  items: Mention[];
+  total: number;
+  took_ms: number;
+}
+
+export interface Linked {
+  linked: number;
+  skipped: number;
+  notes: string[];
+  /** The text written to each of `notes`. */
+  texts: string[];
+  failed: string[];
+}
+
+/** An open note's text with mentions linked (`linkMentionsText`); nothing written. */
+export interface PlannedLinks {
+  text: string;
+  linked: number;
+  skipped: number;
 }
 
 export interface Backlink {
@@ -445,6 +483,7 @@ const ERROR_TEXT: Record<string, () => string> = {
   already_exists: () => tx("같은 이름이 이미 있습니다"),
   invalid_name: () => tx("사용할 수 없는 이름입니다"),
   outside_vault: () => tx("노트 폴더 밖의 경로는 사용할 수 없습니다"),
+  vault_changed: () => tx("노트 폴더가 바뀌어 넣지 않았습니다"),
   trash: () => tx("휴지통으로 옮기지 못했습니다"),
   cloud_file: () => tx("드라이브에서 파일을 받지 못했습니다. 인터넷 연결과 드라이브 앱을 확인하세요"),
 };
@@ -527,6 +566,13 @@ export const api = {
   rebuildIndex: () => invoke<number>("rebuild_index"),
   resolveLink: (target: string) => invoke<string | null>("resolve_link", { target }),
   backlinks: (path: string) => invoke<Backlink[]>("backlinks", { path }),
+  unlinkedMentions: (path: string, withShort: boolean) => invoke<Mentions>("unlinked_mentions", { path, withShort }),
+  /** `root`: the note folder the list was made in; refused (`vault_changed`, nothing written) if another is open now. */
+  linkMentions: (root: string, path: string, items: Pick<Mention, "path" | "line" | "at" | "text">[], withShort: boolean) =>
+    invoke<Linked>("link_mentions", { root, path, items, withShort }),
+  /** For a note open in an editor: `text` (the editor's) with the mentions linked. Nothing is written. */
+  linkMentionsText: (root: string, path: string, text: string, items: Pick<Mention, "path" | "line" | "at" | "text">[], withShort: boolean) =>
+    invoke<PlannedLinks>("link_mentions_text", { root, path, text, items, withShort }),
   search: (query: SearchQuery) => invoke<SearchResult>("search", { query }),
   propertyKeys: () => invoke<string[]>("property_keys"),
   folderTable: (folder: string) => invoke<FolderTable>("folder_table", { folder }),

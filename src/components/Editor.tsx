@@ -33,6 +33,7 @@ import { takeOutKept } from "../lib/keptNote";
 import { draftToOffer, dropDraft, dropExtraDraft, extraDrafts, keepBeside, keepDraft, pruneDrafts, retryDraftMoves, type Draft } from "../lib/drafts";
 import { saveConflictCopy } from "../lib/noteConflict";
 import { holdUnkept, registerOpenEditor } from "../lib/emergency";
+import { registerLiveEditor } from "../lib/liveEditors";
 import { createSaver } from "../lib/noteSaver";
 import { switchGuard } from "../editor/switchGuard";
 import { installNoteZoom, onNoteZoom } from "../lib/noteZoom";
@@ -228,6 +229,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     let docTimer: number | undefined;
     let unregisterRescue = () => {};
     let unregisterShown = () => {};
+    let unregisterLive = () => {};
     // The right pane leaves the shared hooks alone: they belong to the main editor.
     const { setDocText, setEditText, setEditorApi } = side
       ? { setDocText: () => {}, setEditText: () => {}, setEditorApi: () => {} }
@@ -538,6 +540,20 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           }),
         });
         viewRef.current = view;
+        // Other screens (unlinked mentions) change this note through here, not on disk (FR-LNK-08).
+        unregisterLive = registerLiveEditor({
+          root,
+          path,
+          side,
+          text: () => (view && !disposed ? view.state.doc.toString() : null),
+          replace: (before, next) => {
+            const v = view;
+            if (!v || disposed || v.state.doc.toString() !== before) return false;
+            if (next !== before) v.dispatch({ changes: minimalChange(before, next), userEvent: "input.link" });
+            return true;
+          },
+          save: (force) => (disposed ? Promise.resolve(false) : save(force)),
+        });
         // If this editor's area fails to render, its unsaved text is kept aside at once (P6).
         unregisterRescue = registerOpenEditor(() => {
           const v = view;
@@ -738,6 +754,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       unsubscribeNotes();
       unregisterRescue();
       unregisterShown();
+      unregisterLive();
       setFlushEditor(async () => {}, side);
       viewRef.current = null;
       setReadText(null);
