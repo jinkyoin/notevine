@@ -16,6 +16,7 @@ import {
   type DeviceTrust,
 } from "./api";
 import { ancestors, findNode, noteTitle, remapPath } from "./lib/tree";
+import { isAlias, looksLikeFile } from "./lib/aliases";
 import { unseenConflicts } from "./lib/driveConflicts";
 import { setProperty, type Prop } from "./lib/frontmatter";
 import { buildReview, period, reviewFolder, reviewName, type ReviewKind } from "./lib/review";
@@ -1144,7 +1145,8 @@ export const useApp = create<AppStore>((set, get) => {
     async followLink(target, heading, opts) {
       // [[견적서.xlsx]] and other non-note files open in their own program.
       // [[문서.pdf#page=3]] opens the PDF at that page.
-      if (/\.[a-z0-9]{1,8}$/i.test(target) && !/\.md$/i.test(target)) {
+      // Another name (aliases) that looks like a file, `[[Node.js]]`, is the note's link (FR-LNK-09).
+      if (looksLikeFile(target) && !isAlias(get().notes, target)) {
         const page = /^page=(\d+)$/i.exec(heading ?? "");
         return get().openAttachment(target, page ? Number(page[1]) : undefined);
       }

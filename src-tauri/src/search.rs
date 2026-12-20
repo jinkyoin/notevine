@@ -570,7 +570,8 @@ pub struct LinkGraph {
 pub fn link_graph(ix: &Index, folder: &str) -> AppResult<LinkGraph> {
     let folder = folder.trim_matches('/');
     let conn = ix.conn();
-    // Every note, for resolving names: the shallowest, then shortest path wins.
+    // Every note, for resolving names: the shallowest, then shortest path wins (length in
+    // characters, as Index::resolve's SQL counts it).
     let mut by_name: HashMap<String, (usize, usize, String)> = HashMap::new();
     let mut by_path: HashMap<String, String> = HashMap::new();
     let mut nodes = Vec::new();
@@ -581,7 +582,7 @@ pub fn link_graph(ix: &Index, folder: &str) -> AppResult<LinkGraph> {
     while let Some(r) = q.next()? {
         let (id, path, title, name, key): (i64, String, String, String, String) =
             (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?);
-        let rank = (path.matches('/').count(), path.len(), path.clone());
+        let rank = (path.matches('/').count(), path.chars().count(), path.clone());
         if by_name.get(&name).is_none_or(|old| rank < *old) {
             by_name.insert(name, rank);
         }
@@ -590,6 +591,15 @@ pub fn link_graph(ix: &Index, folder: &str) -> AppResult<LinkGraph> {
             ids.insert(id, nodes.len());
             pos.insert(path.clone(), nodes.len());
             nodes.push(GraphNode { path, title });
+        }
+    }
+    // Other names (`aliases`) answer the bare keys no file name has, in the same order.
+    let mut by_alias: HashMap<String, (usize, usize, String)> = HashMap::new();
+    for (path, alias) in ix.alias_rows(None)? {
+        let key = crate::index::link_key(&alias);
+        let rank = (path.matches('/').count(), path.chars().count(), path);
+        if !by_name.contains_key(&key) && by_alias.get(&key).is_none_or(|old| rank < *old) {
+            by_alias.insert(key, rank);
         }
     }
     let mut st = conn.prepare("SELECT src_id, target_key, kind FROM links")?;
@@ -601,7 +611,7 @@ pub fn link_graph(ix: &Index, folder: &str) -> AppResult<LinkGraph> {
         let target = if kind == "markdown" || key.contains('/') {
             by_path.get(&key).cloned()
         } else {
-            by_name.get(&key).map(|(_, _, p)| p.clone())
+            by_name.get(&key).or_else(|| by_alias.get(&key)).map(|(_, _, p)| p.clone())
         };
         if let Some(&b) = target.and_then(|t| pos.get(&t))
             && a != b
@@ -1041,5 +1051,38 @@ mod tests {
         let all = link_graph(&ix, "").unwrap();
         assert_eq!(all.nodes.len(), 4);
         assert_eq!(all.edges.len(), 4);
+    }
+
+    #[test]
+    fn link_graph_follows_aliases() {
+        let (_dir, ix) = setup();
+        ix.upsert("a.md", "---\naliases: [KYWA]\n---\n", 0, 1, 0).unwrap();
+        ix.upsert("b.md", "[[kywa]]", 0, 1, 0).unwrap();
+        let g = link_graph(&ix, "").unwrap();
+        assert_eq!(g.edges, [(0, 1)]);
+    }
+
+    /// Review fix: same-name paths mixing Korean and English. "가나/회의.md" is shorter in
+    /// characters (8 < 10) but longer in bytes (16 > 14) than "abcd/회의.md". Opening a link,
+    /// an alias and the graph all count characters, as SQLite `length()` does.
+    #[test]
+    fn same_names_rank_by_characters_everywhere() {
+        let (_dir, ix) = setup();
+        ix.upsert("abcd/회의.md", "---\naliases: [모임]\n---\n", 0, 1, 0).unwrap();
+        ix.upsert("가나/회의.md", "---\naliases: [모임]\n---\n", 0, 1, 0).unwrap();
+        ix.upsert("x.md", "[[회의]]", 0, 1, 0).unwrap();
+        ix.upsert("y.md", "[[모임]]", 0, 1, 0).unwrap();
+        // The file name: the SQL order, unchanged.
+        assert_eq!(ix.resolve("회의").unwrap().as_deref(), Some("가나/회의.md"));
+        // The alias picks the same note.
+        assert_eq!(ix.resolve("모임").unwrap().as_deref(), Some("가나/회의.md"));
+        assert_eq!(ix.backlinks("가나/회의.md").unwrap().len(), 2, "[[회의]] and [[모임]]");
+        assert!(ix.backlinks("abcd/회의.md").unwrap().is_empty());
+        // So does the graph, for both.
+        let g = link_graph(&ix, "").unwrap();
+        let at = |p: &str| g.nodes.iter().position(|n| n.path == p).unwrap();
+        let mut edges = g.edges.clone();
+        edges.sort();
+        assert_eq!(edges, [(at("x.md"), at("가나/회의.md")), (at("y.md"), at("가나/회의.md"))]);
     }
 }

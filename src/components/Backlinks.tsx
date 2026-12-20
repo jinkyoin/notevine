@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { api, type Backlink } from "../api";
 import { useApp } from "../store";
 import { openProps } from "./TabBar";
+import { UnlinkedMentions } from "./UnlinkedMentions";
 
 import { tx } from "../i18n";
 export function Backlinks() {
@@ -51,6 +52,7 @@ export function Backlinks() {
           ))}
         </ul>
       )}
+      {openPath?.toLowerCase().endsWith(".md") && <UnlinkedMentions path={openPath} />}
     </section>
   );
 }

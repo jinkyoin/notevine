@@ -78,6 +78,26 @@ pub struct Index {
 pub struct NoteRef {
     pub path: String,
     pub title: String,
+    /// Other names from the `aliases` property, as written (left out when none).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+}
+
+/// Property keys whose values are a note's other names: `aliases: [KYWA, 청소년활동진흥원]`.
+const ALIAS_KEYS: [&str; 4] = ["aliases", "alias", "Aliases", "Alias"];
+
+/// Whether an alias can stand as a bare `[[target]]`: not empty, no folder, anchor or link marks,
+/// and on one line (`aliases: ["AA\n한글"]` can't be written inside `[[ ]]`; no control characters).
+pub fn usable_alias(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty() && !t.contains(['/', '[', ']', '|', '#']) && !t.chars().any(char::is_control)
+}
+
+/// Order among notes a bare name fits (FR-LNK-06): shallowest folder, then shortest path, then path.
+/// The same as [`Index::resolve`]'s SQL: SQLite `length()` counts characters, not bytes, and
+/// compares text by bytes, which for UTF-8 is code point order (`&str` `Ord` is the same).
+pub(crate) fn rank(path: &str) -> (usize, usize, &str) {
+    (path.matches('/').count(), path.chars().count(), path)
 }
 
 /// A task box in some note (FR-PRS-09).
@@ -424,13 +444,60 @@ impl Index {
 
     /// Every note, for quick open and `[[` completion.
     pub fn notes(&self) -> AppResult<Vec<NoteRef>> {
+        let mut aliases: HashMap<String, Vec<String>> = HashMap::new();
+        for (path, alias) in self.alias_rows(None)? {
+            aliases.entry(path).or_default().push(alias);
+        }
         let mut st = self.conn.prepare("SELECT path, title FROM notes ORDER BY title, path")?;
-        let rows = st.query_map([], |r| Ok(NoteRef { path: r.get(0)?, title: r.get(1)? }))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let rows = st.query_map([], |r| Ok(NoteRef { path: r.get(0)?, title: r.get(1)?, aliases: Vec::new() }))?;
+        let mut notes: Vec<NoteRef> = rows.collect::<Result<_, _>>()?;
+        for n in &mut notes {
+            if let Some(a) = aliases.remove(&n.path) {
+                let own = link_key(&n.title);
+                n.aliases = a.into_iter().filter(|a| link_key(a) != own).collect();
+            }
+        }
+        Ok(notes)
+    }
+
+    /// Other names (`aliases` property) of every note, or of the note `only`, as
+    /// `(path, alias)` in path and written order; unusable and repeated ones left out.
+    pub fn alias_rows(&self, only: Option<&str>) -> AppResult<Vec<(String, String)>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT n.path, p.value FROM properties p JOIN notes n ON n.id = p.note_id
+             WHERE p.key IN (?1, ?2, ?3, ?4) AND (?5 IS NULL OR n.path = ?5)
+             ORDER BY n.path, p.rowid",
+        )?;
+        let rows = st.query_map(params![ALIAS_KEYS[0], ALIAS_KEYS[1], ALIAS_KEYS[2], ALIAS_KEYS[3], only], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for row in rows {
+            let (path, value) = row?;
+            let value = value.trim().to_string();
+            if usable_alias(&value) && seen.insert((path.clone(), link_key(&value))) {
+                out.push((path, value));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The note whose other name is `key` (a [`link_key`]); when several have it, the one
+    /// FR-LNK-06 puts first.
+    fn resolve_alias(&self, key: &str) -> AppResult<Option<String>> {
+        Ok(self
+            .alias_rows(None)?
+            .into_iter()
+            .filter(|(_, a)| link_key(a) == key)
+            .map(|(p, _)| p)
+            .min_by(|a, b| rank(a).cmp(&rank(b))))
     }
 
     /// Note a wiki target points at (FR-LNK-06): a vault path when it contains `/`,
     /// otherwise the note with that file name, shallowest folder first, then shortest path.
+    /// With no such file name, the note that has it as another name (`aliases`), in the same
+    /// order: a file name always wins over an alias.
     pub fn resolve(&self, target: &str) -> AppResult<Option<String>> {
         let key = link_key(target);
         let sql = if key.contains('/') {
@@ -439,7 +506,28 @@ impl Index {
             "SELECT path FROM notes WHERE name_key = ?1
              ORDER BY length(path) - length(replace(path, '/', '')), length(path), path LIMIT 1"
         };
-        Ok(self.conn.query_row(sql, params![key], |r| r.get(0)).optional()?)
+        let found = self.conn.query_row(sql, params![key], |r| r.get(0)).optional()?;
+        if found.is_some() || key.contains('/') || key.is_empty() {
+            return Ok(found);
+        }
+        self.resolve_alias(&key)
+    }
+
+    /// Bare link keys (`[[key]]`) that open `rel`: its file name when that wins resolution,
+    /// and each of its other names that does.
+    pub fn bare_keys(&self, rel: &str) -> AppResult<Vec<String>> {
+        let mut keys = Vec::new();
+        let name = link_key(&title_of(rel));
+        if self.resolve(&name)?.as_deref() == Some(rel) {
+            keys.push(name);
+        }
+        for (_, alias) in self.alias_rows(Some(rel))? {
+            let k = link_key(&alias);
+            if !keys.contains(&k) && self.resolve(&k)?.as_deref() == Some(rel) {
+                keys.push(k);
+            }
+        }
+        Ok(keys)
     }
 
     /// Number of notes whose file name (without .md) is `name`.
@@ -451,16 +539,19 @@ impl Index {
 
     /// Links in other notes that point at `rel` (FR-LNK-03·04).
     pub fn backlinks(&self, rel: &str) -> AppResult<Vec<LinkRef>> {
-        let name = link_key(&title_of(rel));
-        // A bare [[name]] means this note only if it wins name resolution.
-        let by_name = self.resolve(&name)?.as_deref() == Some(rel);
-        let mut st = self.conn.prepare(
+        // A bare [[name]] or [[alias]] means this note only if it wins resolution.
+        let keys = self.bare_keys(rel)?;
+        let marks = (0..keys.len()).map(|i| format!("?{}", i + 3)).collect::<Vec<_>>().join(", ");
+        let sql = format!(
             "SELECT n.path, n.title, l.line FROM links l JOIN notes n ON n.id = l.src_id
              WHERE n.path != ?1
-               AND (l.target_key = ?2 OR (?3 AND l.kind != 'markdown' AND l.target_key = ?4))
-             ORDER BY n.title, n.path, l.line",
-        )?;
-        let rows = st.query_map(params![rel, link_key(rel), by_name, name], |r| {
+               AND (l.target_key = ?2 OR (l.kind != 'markdown' AND l.target_key IN ({marks})))
+             ORDER BY n.title, n.path, l.line"
+        );
+        let mut args: Vec<String> = vec![rel.to_string(), link_key(rel)];
+        args.extend(keys);
+        let mut st = self.conn.prepare(&sql)?;
+        let rows = st.query_map(rusqlite::params_from_iter(args), |r| {
             Ok(LinkRef { path: r.get(0)?, title: r.get(1)?, line: r.get(2)? })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -844,6 +935,35 @@ x: 1
         assert_eq!(ix.name_count("회의록").unwrap(), 2);
         assert_eq!(ix.referrers("보관").unwrap(), ["b.md"]);
         assert_eq!(ix.notes_under("보관").unwrap(), ["보관/old/회의록.md"]);
+    }
+
+    #[test]
+    fn aliases_resolve_after_file_names_and_count_as_backlinks() {
+        let (_d, ix) = setup();
+        ix.upsert("기관/한국청소년활동진흥원.md", "---\naliases: [KYWA, 진흥원, \"a/b\", \"C#\"]\n---\n", 0, 0, 0)
+            .unwrap();
+        ix.upsert("x.md", "[[kywa]] [[진흥원#연혁|여기]] [[청소년]]", 0, 0, 0).unwrap();
+        // The alias opens the note, ignoring case; unusable values are left out.
+        assert_eq!(ix.resolve("KYWA").unwrap().as_deref(), Some("기관/한국청소년활동진흥원.md"));
+        assert_eq!(ix.resolve("C#").unwrap(), None);
+        let n = ix.notes().unwrap();
+        let k = n.iter().find(|n| n.title == "한국청소년활동진흥원").unwrap();
+        assert_eq!(k.aliases, ["KYWA", "진흥원"]);
+        assert!(n.iter().find(|n| n.path == "x.md").unwrap().aliases.is_empty());
+        assert_eq!(ix.backlinks("기관/한국청소년활동진흥원.md").unwrap().len(), 2);
+
+        // A file name wins over an alias.
+        ix.upsert("KYWA.md", "", 0, 0, 0).unwrap();
+        assert_eq!(ix.resolve("kywa").unwrap().as_deref(), Some("KYWA.md"));
+        assert_eq!(ix.backlinks("기관/한국청소년활동진흥원.md").unwrap().len(), 1);
+        assert_eq!(ix.backlinks("KYWA.md").unwrap().len(), 1);
+
+        // Two notes with the same alias: the shallower one, as for file names.
+        ix.upsert("다른/깊은/진흥.md", "---\naliases:\n  - 진흥원\n---\n", 0, 0, 0).unwrap();
+        ix.upsert("얕은.md", "---\nalias: 진흥원\n---\n", 0, 0, 0).unwrap();
+        assert_eq!(ix.resolve("진흥원").unwrap().as_deref(), Some("얕은.md"));
+        assert_eq!(ix.backlinks("얕은.md").unwrap().len(), 1);
+        assert_eq!(ix.backlinks("다른/깊은/진흥.md").unwrap().len(), 0);
     }
 
     #[test]

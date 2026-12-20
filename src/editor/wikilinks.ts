@@ -1,6 +1,6 @@
 // 위키링크: 표시(있는 노트=밑줄, 없는 노트=점선), Ctrl+클릭 이동, `[[` 자동완성, `[[노트#` 제목·`[[노트#^` 블록 자동완성.
 // 같은 자동완성 창에서 `#태그`도 제안한다(CodeMirror는 자동완성 설정을 하나만 둔다).
-// FR-LNK-01·02·04·07, SCR-04.
+// FR-LNK-01·02·04·07·09, SCR-04.
 import { autocompletion, startCompletion, type Completion, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, type Extension, type Range, StateEffect } from "@codemirror/state";
@@ -9,6 +9,7 @@ import type { NoteRef } from "../api";
 import { composingStep, frontmatterEnd } from "./livePreview";
 import { blockCandidates, newBlockId, noteHeadings, withBlockId } from "../lib/headings";
 import { rankTags, tagBefore } from "../lib/tags";
+import { aliasLinkText, isAlias, looksLikeFile, matchAliases } from "../lib/aliases";
 
 import { tx } from "../i18n";
 export interface LinkEnv {
@@ -30,8 +31,7 @@ export interface LinkEnv {
   tags(): Promise<{ tag: string; count: number }[]>;
 }
 
-const FILE_EXT = /\.[a-z0-9]{1,8}$/i;
-const isFileTarget = (t: string) => FILE_EXT.test(t) && !/\.md$/i.test(t);
+const isFileTarget = looksLikeFile;
 
 /** Dispatch after the note list changes so link styles (exists / missing) refresh. */
 export const refreshLinks = StateEffect.define<null>();
@@ -67,7 +67,7 @@ export function noteExists(notes: NoteRef[], target: string): boolean {
   if (!key) return false;
   return key.includes("/")
     ? notes.some((n) => linkKey(n.path) === key)
-    : notes.some((n) => linkKey(n.title) === key);
+    : notes.some((n) => linkKey(n.title) === key) || isAlias(notes, target);
 }
 
 const hide = Decoration.replace({});
@@ -94,7 +94,8 @@ function buildDecorations(view: EditorView, env: LinkEnv): DecorationSet {
         if (!target && !heading) continue;
         // Image embeds are drawn as previews by the attachments extension.
         if (bang && /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(target)) continue;
-        const cls = isFileTarget(target)
+        // Another name that looks like a file (`[[Node.js]]`) is a note link: it opens the note.
+        const cls = isFileTarget(target) && !isAlias(notes, target)
           ? "cm-wikilink cm-wikilink-file"
           : !target || noteExists(notes, target) // [[#제목]] is in this note
             ? "cm-wikilink"
@@ -191,6 +192,18 @@ function completeNotes(env: LinkEnv) {
       .slice(0, 50);
 
     const closeAfter = (view: EditorView, pos: number) => (view.state.sliceDoc(pos, pos + 2) === "]]" ? "" : "]]");
+    // Other names (aliases) right after the titles that match as well: "KYWA → 한국청소년활동진흥원".
+    const aliasOptions: Completion[] = matchAliases(notes, query)
+      .sort((a, b) => a.score - b.score || a.alias.length - b.alias.length || a.alias.localeCompare(b.alias))
+      .slice(0, 20)
+      .map(({ note, alias }) => ({
+        label: alias,
+        detail: `→ ${note.title}`,
+        apply: (view: EditorView, _c: Completion, from: number, to: number) => {
+          const insert = aliasLinkText(notes, note, alias) + closeAfter(view, to);
+          view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length } });
+        },
+      }));
     const options: Completion[] = ranked.map(({ n }) => {
       // Duplicate names need the path so the link stays unambiguous.
       const text = (titleCount.get(linkKey(n.title)) ?? 0) > 1 ? n.path.replace(/\.md$/i, "") : n.title;
@@ -204,7 +217,10 @@ function completeNotes(env: LinkEnv) {
         },
       };
     });
-    if (query.trim() && !notes.some((n) => linkKey(n.title) === q)) {
+    // After the titles that start with the query, before the weaker title matches.
+    const strong = ranked.filter((x) => x.score === 0).length;
+    options.splice(strong, 0, ...aliasOptions);
+    if (query.trim() && !notes.some((n) => linkKey(n.title) === q) && !isAlias(notes, query)) {
       const name = query.trim();
       options.push({
         label: tx("＋ \"{0}\" 새 노트 만들기", name),
