@@ -254,7 +254,7 @@ fn rewrite(content: &str, visit: &mut Visit<'_>) -> (String, usize) {
 }
 
 /// Byte offset where the body starts (after a BOM and a frontmatter block).
-fn body_start(content: &str) -> usize {
+pub(crate) fn body_start(content: &str) -> usize {
     let bom = if content.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 };
     let mut lines = content[bom..].split_inclusive('\n');
     let Some(first) = lines.next() else {
@@ -278,7 +278,7 @@ fn trim_eol(line: &str) -> &str {
     line.trim_end_matches(['\n', '\r', ' ', '\t'])
 }
 
-fn fence_open(line: &str) -> Option<(char, usize)> {
+pub(crate) fn fence_open(line: &str) -> Option<(char, usize)> {
     let t = line.trim_start();
     let ch = t.chars().next().filter(|c| *c == '`' || *c == '~')?;
     let len = t.chars().take_while(|c| *c == ch).count();
@@ -288,13 +288,13 @@ fn fence_open(line: &str) -> Option<(char, usize)> {
     Some((ch, len))
 }
 
-fn is_fence_close(line: &str, ch: char, len: usize) -> bool {
+pub(crate) fn is_fence_close(line: &str, ch: char, len: usize) -> bool {
     let t = line.trim();
     t.len() >= len && t.chars().all(|c| c == ch)
 }
 
 /// Byte ranges of inline code spans (matching backtick runs) in one line.
-fn code_spans(line: &str) -> Vec<(usize, usize)> {
+pub(crate) fn code_spans(line: &str) -> Vec<(usize, usize)> {
     let b = line.as_bytes();
     let run_end = |mut j: usize| {
         while j < b.len() && b[j] == b'`' {
@@ -423,7 +423,7 @@ impl Line<'_, '_> {
 }
 
 /// Closing bracket matching an already-consumed opener, within `b[from..end]`.
-fn matching(b: &[u8], from: usize, end: usize, open: u8, close: u8) -> Option<usize> {
+pub(crate) fn matching(b: &[u8], from: usize, end: usize, open: u8, close: u8) -> Option<usize> {
     let mut depth = 0usize;
     let mut escaped = false;
     for (j, &c) in b.get(from..end)?.iter().enumerate() {

@@ -52,4 +52,25 @@ describe("following heading links and tags", () => {
     expect(s).toMatchObject({ leftOpen: true, sidebarTab: "search", searchSeed: "#업무/기획" });
     expect(s.searchFocusSeq).toBe(initial.searchFocusSeq + 1);
   });
+
+  // Review fix (P2): another name that looks like a file opens its note, not an attachment.
+  it("a dotted alias opens the note; file links still open the file", async () => {
+    const note = { path: "프레임워크.md", title: "프레임워크", aliases: ["Node.js"] };
+    const resolve = vi.spyOn(api, "resolveLink").mockResolvedValue(note.path);
+    vi.spyOn(api, "setWorkspace").mockResolvedValue(undefined as never);
+    const openAttachment = vi.fn(async () => {});
+    useApp.setState({ notes: [note], openAttachment });
+    await useApp.getState().followLink("node.js");
+    expect(resolve).toHaveBeenCalledWith("node.js");
+    expect(openAttachment).not.toHaveBeenCalled();
+    expect(useApp.getState().openPath).toBe(note.path);
+
+    // Unchanged: a file name (no note has it as another name) opens the file, at a PDF page too.
+    resolve.mockClear();
+    await useApp.getState().followLink("견적서.xlsx");
+    await useApp.getState().followLink("자료/보고서.pdf", "page=3");
+    await useApp.getState().followLink("Vue.js");
+    expect(openAttachment.mock.calls).toEqual([["견적서.xlsx", undefined], ["자료/보고서.pdf", 3], ["Vue.js", undefined]]);
+    expect(resolve).not.toHaveBeenCalled();
+  });
 });
