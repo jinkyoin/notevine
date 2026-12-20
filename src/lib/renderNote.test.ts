@@ -188,7 +188,7 @@ describe("sheet block", () => {
     expect(html).toContain("첫<br>둘<br>셋 &lt;b&gt;x&lt;/b&gt;");
   });
 
-  it("breaks the line at <br> in a markdown table cell (FR-EDT-13)", () => {
+  it("breaks the line at <br> in a markdown table cell (FR-EDT-15)", () => {
     const html = noteToHtml("| a | b |\n| --- | --- |\n| 첫<br>둘 | x |\n");
     expect(html).toMatch(/<td>첫<br\/?>둘<\/td>/);
   });

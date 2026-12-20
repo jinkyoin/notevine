@@ -1,4 +1,4 @@
-// SCR-04, FR-EDT-13: a markdown table at the top level of the note shows as a grid of cells, as a ```sheet does. A cell's
+// SCR-04, FR-EDT-15: a markdown table at the top level of the note shows as a grid of cells, as a ```sheet does. A cell's
 // text wraps at its column's width; Shift+Enter breaks a line in it (stored as `<br>`), Enter goes to the cell below.
 // A cell left shows its text formatted (bold, links, [[notes]]); entered, its source.
 // Writing a cell changes only that cell's text in the source (src/lib/mdTable.ts): the rest of the table stays as it was
@@ -344,6 +344,19 @@ class TableGrid {
     if (changes.length) this.view.dispatch({ changes, userEvent: "input.table" });
   }
 
+  /**
+   * A cell was left. The browser also says so while the editor, in the middle of an update, takes the grid off the page
+   * (its section is folded, it is scrolled away): nothing can be written then. detach() writes it after the update, or
+   * this does when the grid stayed (as SheetGrid.leave).
+   */
+  private leave() {
+    try {
+      this.commit();
+    } catch {
+      setTimeout(() => this.dom.isConnected && this.commit());
+    }
+  }
+
   /** Cell text not yet written into the document. */
   get unwritten(): boolean {
     return this.dirty;
@@ -577,7 +590,7 @@ class TableGrid {
       (cell.field.nextElementSibling as HTMLElement).replaceChildren(formatted(this.stored(cell.r, cell.c)));
       this.fitColumn(cell.c, false);
       if (this.composing) this.commitAfterComposition = true;
-      else if (this.dom.isConnected) this.commit();
+      else if (this.dom.isConnected) this.leave();
     });
     const typed = (cell: { field: HTMLTextAreaElement; r: number; c: number }) => {
       syncSizer(cell.field);
@@ -598,7 +611,7 @@ class TableGrid {
       if (cell) typed(cell);
       if (this.commitAfterComposition) {
         this.commitAfterComposition = false;
-        if (this.dom.isConnected) this.commit();
+        if (this.dom.isConnected) this.leave();
       }
     });
     d.addEventListener("keydown", (e) => {

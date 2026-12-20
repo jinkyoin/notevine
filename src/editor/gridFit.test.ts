@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// SCR-04, FR-EDT-12, FR-EDT-13: a grid's columns are measured again once the note is styled and when fonts were loaded.
+// SCR-04, FR-EDT-12, FR-EDT-15: a grid's columns are measured again once the note is styled and when fonts were loaded.
 import { afterEach, beforeEach, expect, it, describe, vi } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";

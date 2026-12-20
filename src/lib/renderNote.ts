@@ -318,7 +318,7 @@ function makeMarked() {
 
 const marked = makeMarked();
 
-/** A table cell's text → HTML (not yet sanitized), formatted as the read view formats it (FR-EDT-13). */
+/** A table cell's text → HTML (not yet sanitized), formatted as the read view formats it (FR-EDT-15). */
 export function inlineToHtml(text: string): string {
   return marked.parseInline(text, { async: false }) as string;
 }
@@ -326,6 +326,54 @@ export function inlineToHtml(text: string): string {
 /** Note text → HTML (not yet sanitized). Properties (frontmatter) are left to the properties panel. */
 export function noteToHtml(text: string): string {
   return marked.parse(text.replace(FRONTMATTER, ""), { async: false }) as string;
+}
+
+/** A drawn heading: where it is written (1-based line), its level, how, and its text. */
+export interface DrawnHeading {
+  line: number;
+  level: number;
+  /** Written with `#`. False for `제목\n---` and for HTML (`<h3>…</h3>`): those are not in the outline. */
+  atx: boolean;
+  /** As the read view shows it (its textContent there). */
+  text: string;
+}
+
+/** h1–h6 at the top of some HTML, as the read view will have them. The template is inert: nothing runs or loads. */
+function htmlHeadings(html: string): { level: number; text: string }[] {
+  if (typeof document === "undefined") return [];
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  return [...t.content.children].filter((e) => /^H[1-6]$/.test(e.tagName)).map((e) => ({ level: Number(e.tagName[1]), text: e.textContent ?? "" }));
+}
+
+/**
+ * The headings the read view draws at its top level (h1–h6 directly in it), in order, with the
+ * line each is written on. Headings from HTML blocks are in the list too (not `#` headings), so
+ * the outline (SCR-31) can find its heading by line, not by text another heading may share.
+ */
+export function renderedHeadings(text: string): DrawnHeading[] {
+  const front = FRONTMATTER.exec(text)?.[0] ?? "";
+  const lines = (s: string) => s.split("\n").length - 1;
+  let line = 1 + lines(front);
+  const out: DrawnHeading[] = [];
+  // The block tokens' raw text, put together, is the note (with \r\n as \n): it counts the lines.
+  for (const t of marked.lexer(text.slice(front.length))) {
+    if (t.type === "html") for (const h of htmlHeadings(t.raw)) out.push({ line, ...h, atx: false });
+    else if (t.type === "heading" || /<h[1-6]/i.test(t.raw)) {
+      // Drawn by the same renderer as the read view (`*a*` → "a", `[[노트#제목]]` → "노트 › 제목").
+      // HTML headings in a paragraph (`글 <h2>…</h2>`) come out of it to the top there too,
+      // so they are in the list (not `#` headings) and keep the order the read view has.
+      const shown = htmlHeadings(marked.parser([t]));
+      if (t.type === "heading") {
+        const h = t as Tokens.Heading;
+        const own = shown[0]?.level === h.depth ? shown.shift()! : null;
+        out.push({ line, level: h.depth, atx: /^ {0,3}#/.test(t.raw), text: own?.text ?? h.text });
+      }
+      for (const h of shown) out.push({ line, ...h, atx: false });
+    }
+    line += lines(t.raw);
+  }
+  return out;
 }
 
 /**

@@ -1,4 +1,4 @@
-// SCR-04, FR-EDT-12, FR-EDT-13: the field of a sheet or table cell in the editor. Text wraps inside the cell and the row grows
+// SCR-04, FR-EDT-12, FR-EDT-15: the field of a sheet or table cell in the editor. Text wraps inside the cell and the row grows
 // with it: a hidden copy of the text (the sizer) sets the cell's height, the textarea lies over it. Columns get a width of
 // their own (see columnWidth), so typing never lays out the whole table again: a large sheet stays quick.
 import { breaksToLines, linesToBreaks } from "../lib/cellBreak";

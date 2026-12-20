@@ -19,6 +19,8 @@ import { registerShownNote } from "../lib/shownNotes";
 import { queryBlock } from "../editor/queryBlock";
 import { tableBlock, tableLinks, type TableLinkEnv } from "../editor/tableBlock";
 import { tableBreak } from "../editor/tableEnter";
+import { headingFold } from "../editor/headingFold";
+import { setOutlineHost } from "../lib/outlineHost";
 import { excelPaste } from "../editor/excelPaste";
 import { attachments, dropFilesOn, linkFor, TREE_DRAG_TYPE } from "../editor/attachments";
 import { webImages } from "../editor/webImages";
@@ -232,6 +234,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     let docTimer: number | undefined;
     let unregisterRescue = () => {};
     let unregisterShown = () => {};
+    let unregisterOutline = () => {};
     let unregisterLive = () => {};
     // The right pane leaves the shared hooks alone: they belong to the main editor.
     const { setDocText, setEditText, setEditorApi } = side
@@ -448,6 +451,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
               livePreviewTheme,
               colorSpans,
               frontmatterFold,
+              headingFold({ memoryKey: () => memoryKey }),
               sheetBlock,
               queryBlock,
               sheetMergeEnv.of({
@@ -529,7 +533,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
                   ] as [string, FormatAction][]
                 ).map(([key, a]) => ({ key, run: (v: EditorView) => (v.dispatch(a(v.state)), true), preventDefault: true })),
                 indentWithTab,
-                // In a table's source, a line break within the cell (FR-EDT-13).
+                // In a table's source, a line break within the cell (FR-EDT-15).
                 {
                   key: "Shift-Enter",
                   run: (v) => {
@@ -559,6 +563,10 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           }),
         });
         viewRef.current = view;
+        // The outline panel follows the main editor (SCR-31).
+        if (!side && scrollEl) {
+          unregisterOutline = setOutlineHost({ path, view, scroller: scrollEl, pinned: () => pinned.current, readMode: () => readModeRef.current });
+        }
         // Other screens (unlinked mentions) change this note through here, not on disk (FR-LNK-08).
         unregisterLive = registerLiveEditor({
           root,
@@ -773,6 +781,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       unsubscribeNotes();
       unregisterRescue();
       unregisterShown();
+      unregisterOutline();
       unregisterLive();
       setFlushEditor(async () => {}, side);
       viewRef.current = null;

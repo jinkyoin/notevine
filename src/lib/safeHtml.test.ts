@@ -33,7 +33,7 @@ describe("safeHtml", () => {
   });
 });
 
-describe("safeInlineHtmlMany (FR-EDT-13)", () => {
+describe("safeInlineHtmlMany (FR-EDT-15)", () => {
   it("gives each cell what safeInlineHtml gives it, open tags and bad links included", () => {
     const texts = [
       "**굵게** [[노트]]",

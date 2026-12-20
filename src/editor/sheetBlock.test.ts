@@ -718,7 +718,7 @@ describe("sheet widget", () => {
     });
   });
 
-  describe("numbers are not wrapped (FR-EDT-13)", () => {
+  describe("numbers are not wrapped (FR-EDT-15)", () => {
     const widths = (v: EditorView) => [...v.dom.querySelectorAll<HTMLElement>("colgroup col")].map((c) => parseFloat(c.style.width));
 
     it("marks a number's cell, sizer included, and makes its column wide enough for the total", () => {

@@ -1,4 +1,4 @@
-// SCR-04, FR-EDT-13: in a table's source (one in a quote or list, or one being edited as text), Shift+Enter inside a row
+// SCR-04, FR-EDT-15: in a table's source (one in a quote or list, or one being edited as text), Shift+Enter inside a row
 // breaks the line within the cell: it puts in `<br>` instead of splitting the row, which would break the table. Enter
 // stays as it is, and at the end of a row Shift+Enter is a new line too.
 import { EditorSelection, type EditorState, type TransactionSpec } from "@codemirror/state";

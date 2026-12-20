@@ -83,7 +83,7 @@ const leave = (f: HTMLTextAreaElement) => f.dispatchEvent(new FocusEvent("focuso
 
 const DOC = "앞\n\n| 항목 | 내용 |\n| :--- | ---: |\n| **굵게** | [[노트]] |\n| 가<br/>나 | a \\| b |\n\n뒤";
 
-describe("findTables (FR-EDT-13)", () => {
+describe("findTables (FR-EDT-15)", () => {
   it("finds a top-level table", () => {
     const state = stateOf(DOC);
     const [t] = findTables(state);
@@ -108,7 +108,7 @@ describe("findTables (FR-EDT-13)", () => {
   });
 });
 
-describe("table grid (SCR-04, FR-EDT-13)", () => {
+describe("table grid (SCR-04, FR-EDT-15)", () => {
   it("shows the cells as typed, line breaks as such, and the source when the cursor is inside", () => {
     const v = mount(DOC);
     expect(fields(v).map((f) => f.value)).toEqual(["항목", "내용", "**굵게**", "[[노트]]", "가\n나", "a | b"]);
@@ -229,7 +229,7 @@ function rng(seed: number) {
   };
 }
 
-describe("tables not edited stay the same to the byte (FR-EDT-13)", () => {
+describe("tables not edited stay the same to the byte (FR-EDT-15)", () => {
   const parts = ["가", "a", " ", "  ", "\\|", "\\\\", "<br>", "<br/>", "<BR>", "<br />", "{^}", "**b**", "`c`", "[[노트]]", "[[노트\\|별칭]]", "=1+1", "1,000"];
   const delims = [" --- ", ":---", " ---: ", " :-: ", "-"];
 
@@ -308,7 +308,7 @@ describe("tables not edited stay the same to the byte (FR-EDT-13)", () => {
   });
 });
 
-describe("review fixes (FR-EDT-13)", () => {
+describe("review fixes (FR-EDT-15)", () => {
   const slash = String.fromCharCode(92);
 
   it("keeps the row's width when a cell with an escaped bar after backslashes is edited", () => {
@@ -398,7 +398,7 @@ describe("review fixes (FR-EDT-13)", () => {
   });
 });
 
-describe("big tables stay text (FR-EDT-13)", () => {
+describe("big tables stay text (FR-EDT-15)", () => {
   const big = (rows: number, cols: number) =>
     ["|" + " h |".repeat(cols), "|" + " --- |".repeat(cols), ...Array.from({ length: rows - 1 }, (_, r) => "|" + ` v${r} |`.repeat(cols))].join("\n");
 
@@ -420,7 +420,7 @@ describe("big tables stay text (FR-EDT-13)", () => {
   });
 });
 
-describe("a change that makes the table too big for a grid (FR-EDT-13)", () => {
+describe("a change that makes the table too big for a grid (FR-EDT-15)", () => {
   const cols = 10;
   const rows = TABLE_GRID_MAX_CELLS / cols; // heading included: exactly at the limit
   const head = "|" + Array.from({ length: cols }, (_, c) => ` h${c} |`).join("");
@@ -509,7 +509,7 @@ describe("a change that makes the table too big for a grid (FR-EDT-13)", () => {
   });
 });
 
-describe("going into the text of a row written short (FR-EDT-13)", () => {
+describe("going into the text of a row written short (FR-EDT-15)", () => {
   const cols = 10;
   const head = "|" + " h |".repeat(cols);
   const tableOf = (row: string, rows = TABLE_GRID_MAX_CELLS / cols - 1) => "앞\n\n" + [head, "|" + " - |".repeat(cols), ...Array(rows).fill(row)].join("\n") + "\n\n뒤\n";
@@ -585,7 +585,7 @@ describe("going into the text of a row written short (FR-EDT-13)", () => {
   });
 });
 
-describe("tables without outer bars (FR-EDT-13)", () => {
+describe("tables without outer bars (FR-EDT-15)", () => {
   const doc = "앞\n\n품목 | 수량 | 단가\n--- | --- | ---\n사과 | 10 | 500\n배 |  | 700\n\n뒤";
   const lines = (v: EditorView) => v.state.doc.toString().split("\n").slice(2, 6);
   const values = (v: EditorView) => fields(v).map((f) => f.value);
@@ -628,7 +628,7 @@ describe("tables without outer bars (FR-EDT-13)", () => {
   });
 });
 
-describe("where the focus goes when a change makes the table something else (FR-EDT-13)", () => {
+describe("where the focus goes when a change makes the table something else (FR-EDT-15)", () => {
   const click = (v: EditorView, sel: string) => v.dom.querySelector<HTMLButtonElement>(sel)!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
   /** Types as the editor would at its cursor, or into the focused grid cell. */
   const typeOn = (v: EditorView, text: string) => {
@@ -713,7 +713,7 @@ describe("where the focus goes when a change makes the table something else (FR-
   });
 });
 
-describe("the column of the focused cell goes away (FR-EDT-13)", () => {
+describe("the column of the focused cell goes away (FR-EDT-15)", () => {
   const click = (v: EditorView, sel: string) => v.dom.querySelector<HTMLButtonElement>(sel)!.click();
   const three = "앞\n\n| a | b | c |\n| --- | --- | --- |\n| x | y | z |\n\n뒤";
   const two = "앞\n\n| a | b |\n| --- | --- |\n| x | y |\n\n뒤";

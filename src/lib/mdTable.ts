@@ -1,4 +1,4 @@
-// FR-EDT-13: the cells of a markdown (GFM) table, read from its lines as the editor's parser (Lezer) reads them, with
+// FR-EDT-15: the cells of a markdown (GFM) table, read from its lines as the editor's parser (Lezer) reads them, with
 // where each one stands in the line. The table grid changes only the text of a cell it edits, so whatever else is in
 // the source (spacing, alignment marks, escapes, other cells) stays exactly as it was. Nothing here knows of the page.
 import { breaksToLines, linesToBreaks } from "./cellBreak";

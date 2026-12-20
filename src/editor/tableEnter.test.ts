@@ -16,7 +16,7 @@ const run = (state: EditorState) => {
   return spec ? state.update(spec).state.doc.toString() : null;
 };
 
-describe("Shift+Enter in a table's source (FR-EDT-13)", () => {
+describe("Shift+Enter in a table's source (FR-EDT-15)", () => {
   const table = "| 가나 | b |\n| --- | --- |\n| 다라 | d |\n";
 
   it("puts <br> inside a cell of the heading or a row", () => {

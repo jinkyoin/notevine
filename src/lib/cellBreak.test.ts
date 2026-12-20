@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { breaksToLines, escapedBreaks, linesToBreaks } from "./cellBreak";
 
-describe("cell line breaks (FR-EDT-12, FR-EDT-13)", () => {
+describe("cell line breaks (FR-EDT-12, FR-EDT-15)", () => {
   it("reads every spelling of <br> as a line break", () => {
     expect(breaksToLines("가<br>나<br/>다<br />라<BR>마<Br/>")).toBe("가\n나\n다\n라\n마\n");
   });

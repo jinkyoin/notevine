@@ -1,4 +1,4 @@
-// FR-EDT-12, FR-EDT-13: a line break inside a table or sheet cell is stored as `<br>`, as GFM tables do (and as the web
+// FR-EDT-12, FR-EDT-15: a line break inside a table or sheet cell is stored as `<br>`, as GFM tables do (and as the web
 // clip already writes). The editor's cells show it as a real line break; the rows keep the stored text, so a cell is
 // only rewritten when its text was changed. The PC and the Android app use the same file.
 

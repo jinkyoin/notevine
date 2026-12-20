@@ -433,7 +433,25 @@ class SheetGrid {
     if (!block) return;
     this.dirty = false;
     const spec = sheetEdit(this.view.state, block, this.output());
-    if (spec) this.view.dispatch(spec);
+    try {
+      if (spec) this.view.dispatch(spec);
+    } catch (e) {
+      this.dirty = true; // not written: still to be saved (see leave and detach)
+      throw e;
+    }
+  }
+
+  /**
+   * A cell was left. The browser also says so while the editor, in the middle of an update, takes the
+   * grid off the page (its section is folded, it is scrolled away): nothing can be written then.
+   * detach() writes it after the update, or this does when the grid stayed.
+   */
+  private leave() {
+    try {
+      this.commit();
+    } catch {
+      setTimeout(() => this.dom.isConnected && this.commit());
+    }
   }
 
   /** Cell text not yet written into the document. */
@@ -733,7 +751,7 @@ class SheetGrid {
       this.fitColumn(cell.c, false, undefined, ev);
       if (this.composing) this.commitAfterComposition = true;
       // Removed from the page mid-update: detach() saves the text instead.
-      else if (this.dom.isConnected) this.commit();
+      else if (this.dom.isConnected) this.leave();
     });
     d.addEventListener("input", (e) => {
       const cell = cellOf(e.target);
@@ -757,7 +775,7 @@ class SheetGrid {
       }
       if (this.commitAfterComposition) {
         this.commitAfterComposition = false;
-        if (this.dom.isConnected) this.commit();
+        if (this.dom.isConnected) this.leave();
       }
     });
     d.addEventListener("keydown", (e) => {

@@ -23,7 +23,7 @@ export function safeHtml(text: string): string {
   return DOMPurify.sanitize(noteToHtml(text), OPTIONS);
 }
 
-/** A table cell's text as sanitized HTML, for the editor's table grid (FR-EDT-13). */
+/** A table cell's text as sanitized HTML, for the editor's table grid (FR-EDT-15). */
 export function safeInlineHtml(text: string): string {
   return DOMPurify.sanitize(inlineToHtml(text), OPTIONS);
 }

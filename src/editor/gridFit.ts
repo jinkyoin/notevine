@@ -1,4 +1,4 @@
-// SCR-04, FR-EDT-12, FR-EDT-13: the grids' columns are as wide as their text measured in the font it is drawn in. The first
+// SCR-04, FR-EDT-12, FR-EDT-15: the grids' columns are as wide as their text measured in the font it is drawn in. The first
 // grids of a note are made too early for that: CodeMirror puts its theme (and so the note's font size) on the page only
 // after its widgets, and the app's font may still be loading. So they are measured again then.
 import { type EditorView, ViewPlugin } from "@codemirror/view";

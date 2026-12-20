@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { columnWidth, NUMBER_TEXT } from "./cellField";
 import { parseNumber } from "../lib/sheetFormula";
 
-// SCR-04, FR-EDT-12, FR-EDT-13: how wide a grid's column is, and how the read view lays out a table's cells.
+// SCR-04, FR-EDT-12, FR-EDT-15: how wide a grid's column is, and how the read view lays out a table's cells.
 const font = { css: "13px sans-serif", bold: "600 13px sans-serif", heavy: "700 13px sans-serif", size: 13, digit: [0, 0, 0] as [number, number, number] };
 
 describe("columnWidth", () => {
