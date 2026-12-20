@@ -48,7 +48,7 @@ function measure(box: HTMLElement) {
 
 /**
  * In the editor's grid, a merged cell higher than the room under the heading would have its text, in the middle,
- * out of sight. Its input is one line high instead (.tall in App.css) and stays under the heading as the box scrolls.
+ * out of sight. Its text stands at its top instead (.tall in App.css) and stays under the heading as the box scrolls.
  */
 export function placeTall(box: HTMLElement) {
   const cells = [...box.querySelectorAll<HTMLElement>("td.cm-sheet-merged")];
@@ -58,7 +58,7 @@ export function placeTall(box: HTMLElement) {
   const tall = cells.map((td) => td.getBoundingClientRect().height > room); // all read before any change
   cells.forEach((td, i) => {
     td.classList.toggle("tall", tall[i]);
-    td.querySelector("input")!.style.top = tall[i] ? scrollPaddingTop : "";
+    (td.firstElementChild as HTMLElement).style.top = tall[i] ? scrollPaddingTop : "";
   });
 }
 

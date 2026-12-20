@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { safeHtml } from "./safeHtml";
+import { safeHtml, safeInlineHtml, safeInlineHtmlMany } from "./safeHtml";
 
 describe("safeHtml", () => {
   it.each([
@@ -30,5 +30,25 @@ describe("safeHtml", () => {
     expect(out).toContain("<strong>굵게</strong>");
     expect(out).toContain('class="wikilink"');
     expect(out).toContain("color");
+  });
+});
+
+describe("safeInlineHtmlMany (FR-EDT-15)", () => {
+  it("gives each cell what safeInlineHtml gives it, open tags and bad links included", () => {
+    const texts = [
+      "**굵게** [[노트]]",
+      "<b>열린 태그",
+      "뒤 칸 *기울임*",
+      "[나쁜](javascript:alert(1))",
+      '<img src="x" onerror="alert(1)">',
+      "첫<br>둘",
+      "`코드` ~~취소~~",
+      "</span><span>탈출",
+      "a\\|b",
+    ];
+    expect(safeInlineHtmlMany(texts)).toEqual(texts.map((t) => safeInlineHtml(t)));
+    const all = safeInlineHtmlMany(texts).join("");
+    expect(all).not.toMatch(/href="javascript/i);
+    expect(all).not.toContain("onerror");
   });
 });

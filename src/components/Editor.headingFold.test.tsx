@@ -9,7 +9,7 @@ import { undo } from "@codemirror/commands";
 import { ensureSyntaxTree, foldedRanges } from "@codemirror/language";
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
-vi.mock("../lib/safeHtml", () => ({ safeHtml: (s: string) => s }));
+vi.mock("../lib/safeHtml", () => ({ safeHtml: (s: string) => s, safeInlineHtmlMany: (list: string[]) => list }));
 
 import { api, type VaultInfo } from "../api";
 import { DEFAULT_CONFIG, useApp } from "../store";
@@ -210,7 +210,7 @@ describe("heading folding in the note editor", () => {
     await fold(7);
     expect(host.querySelector(".cm-sheet")).not.toBeNull();
     // Cells still edit the note.
-    const cell = host.querySelector<HTMLInputElement>('input[data-r="1"][data-c="1"]')!;
+    const cell = host.querySelector<HTMLTextAreaElement>('textarea[data-r="1"][data-c="1"]')!;
     await act(() => {
       cell.focus();
       cell.value = "5";
@@ -236,7 +236,8 @@ describe("heading folding in the note editor", () => {
     expect(writes).toEqual([]);
   });
 
-  describe("text typed into a sheet cell not yet left", () => {
+  describe.each(["sheet", "table"])("text typed into a %s cell not yet left", (kind) => {
+    const table = kind === "table";
     /** As browsers do (jsdom doesn't): an element going off the page with the focus in it loses the focus first. */
     const blurOnRemoval = () => {
       let busy = false;
@@ -275,36 +276,43 @@ describe("heading folding in the note editor", () => {
 
     const type = async () => {
       blurOnRemoval();
-      const cell = host.querySelector<HTMLInputElement>('input[data-r="1"][data-c="1"]')!;
+      const cell = host.querySelector<HTMLTextAreaElement>('textarea[data-r="1"][data-c="1"]')!;
       await act(() => {
         cell.focus();
         cell.value = "77";
         cell.dispatchEvent(new Event("input", { bubbles: true }));
       });
-      expect(text()).toContain("영업 | 1\n"); // not written while typing
+      expect(text()).toContain(table ? "| 영업 | 1 |" : "영업 | 1\n"); // not written while typing
     };
     const kept = async (path: string) => {
       await wait(100);
       expect(host.querySelector(".cm-sheet")).toBeNull();
-      expect(text()).toBe(NOTE_OF[path].replace("영업 | 1", "영업 | 77").replace("총무 | \n", "총무\n"));
+      expect(text()).toBe(NOTE_OF[path].replace("영업 | 1", "영업 | 77").replace("\n총무 | \n", "\n총무\n"));
       expect(files[path]).toBe(text());
       expect(errors).toEqual([]);
     };
-    const NOTE_OF: Record<string, string> = { "a.md": NOTE, "long.md": "# 시트\n\n```sheet\n가 | 나\n영업 | 1\n```\n" + "\n줄".repeat(2000) };
+    const LONG = "# 시트\n\n```sheet\n가 | 나\n영업 | 1\n```\n" + "\n줄".repeat(2000);
+    const asTable = (note: string) => note.replace(/```sheet\n(.*)\n([^]*?)\n```/, (_, head, body) => [head, "--- | ---", ...body.split("\n")].map((l: string) => `| ${l} |`).join("\n"));
+    const NOTE_OF: Record<string, string> = table ? { "t.md": asTable(NOTE), "long.md": asTable(LONG) } : { "a.md": NOTE, "long.md": LONG };
+    const SHORT = table ? "t.md" : "a.md";
 
     it.each([
       ["its section", 7],
       ["the section around it", 4],
     ])("is kept when the mark of %s is pressed", async (_, line) => {
+      if (table) {
+        files[SHORT] = NOTE_OF[SHORT];
+        await open(SHORT);
+      }
       await type();
       await fold(line);
-      await kept("a.md");
+      await kept(SHORT);
       expect(folds().map((f) => f[0])).toEqual([line]);
       await fold(line);
-      expect(host.querySelector<HTMLInputElement>('input[data-r="1"][data-c="1"]')!.value).toBe("77");
+      expect(host.querySelector<HTMLTextAreaElement>('textarea[data-r="1"][data-c="1"]')!.value).toBe("77");
       // One step back in history, like any cell edit.
       await act(() => void undo(view()));
-      expect(text()).toBe(NOTE);
+      expect(text()).toBe(NOTE_OF[SHORT]);
     });
 
     it("is kept when the sheet is scrolled off the page", async () => {
@@ -319,7 +327,7 @@ describe("heading folding in the note editor", () => {
   it("keeps folds below in place while a sheet above merges cells", async () => {
     await fold(16);
     await fold(24);
-    const cell = (r: number, c: number) => host.querySelector<HTMLInputElement>(`input[data-r="${r}"][data-c="${c}"]`)!;
+    const cell = (r: number, c: number) => host.querySelector<HTMLTextAreaElement>(`textarea[data-r="${r}"][data-c="${c}"]`)!;
     await act(async () => {
       cell(1, 1).focus();
       cell(1, 1).dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true, bubbles: true, cancelable: true }));

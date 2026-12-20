@@ -5,6 +5,7 @@
 import { Marked, type TokenizerAndRendererExtension, type Tokens } from "marked";
 import { tx } from "../i18n";
 import { calloutHead } from "./callout";
+import { escapedBreaks } from "./cellBreak";
 import { computeTotals, displayCell, formatNumber, parseSheet } from "./sheet";
 import { evaluateSheet } from "./sheetFormula";
 import { mergeEnd, mergeTops } from "./sheetMerge";
@@ -217,14 +218,14 @@ const koDate: TokenizerAndRendererExtension = {
   },
 };
 
-/** ```sheet block → read-only table. Every cell goes through esc(); formulas show only their result, other cells show the typed text. */
+/** ```sheet block → read-only table. Every cell goes through esc(), then its `<br>` is a line break again; formulas show only their result, other cells show the typed text. */
 function renderSheetHtml(body: string): string | false {
   const rows = parseSheet(body);
   if (rows.length === 0) return false;
   const grid = evaluateSheet(rows);
   const tops = mergeTops(rows);
   const cell = (tag: "th" | "td", cls: string, text: string, span = 1) =>
-    `<${tag}${cls ? ` class="${cls}"` : ""}${span > 1 ? ` rowspan="${span}"` : ""}>${esc(text)}</${tag}>`;
+    `<${tag}${cls ? ` class="${cls}"` : ""}${span > 1 ? ` rowspan="${span}"` : ""}>${escapedBreaks(esc(text))}</${tag}>`;
   const line = (r: number) =>
     "<tr>" +
     grid[r]
@@ -316,6 +317,11 @@ function makeMarked() {
 }
 
 const marked = makeMarked();
+
+/** A table cell's text → HTML (not yet sanitized), formatted as the read view formats it (FR-EDT-15). */
+export function inlineToHtml(text: string): string {
+  return marked.parseInline(text, { async: false }) as string;
+}
 
 /** Note text → HTML (not yet sanitized). Properties (frontmatter) are left to the properties panel. */
 export function noteToHtml(text: string): string {

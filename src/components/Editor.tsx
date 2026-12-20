@@ -13,9 +13,12 @@ import { noteTitle } from "../lib/tree";
 import type { SheetSpot } from "../lib/sheetBox";
 import { frontmatterEnd, livePreview, livePreviewTheme } from "../editor/livePreview";
 import { frontmatterFold } from "../editor/frontmatterFold";
-import { flushSheetEdits, hasSheetEdits, restoreSheetSpots, sheetBlock, sheetMergeEnv, sheetSpots, sheetTextNow } from "../editor/sheetBlock";
+import { flushGrids, gridTextNow, hasGridEdits } from "../editor/gridEdits";
+import { restoreSheetSpots, sheetBlock, sheetMergeEnv, sheetSpots } from "../editor/sheetBlock";
 import { registerShownNote } from "../lib/shownNotes";
 import { queryBlock } from "../editor/queryBlock";
+import { tableBlock, tableLinks, type TableLinkEnv } from "../editor/tableBlock";
+import { tableBreak } from "../editor/tableEnter";
 import { headingFold } from "../editor/headingFold";
 import { setOutlineHost } from "../lib/outlineHost";
 import { excelPaste } from "../editor/excelPaste";
@@ -294,7 +297,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     const save = (force = false) => {
       // Text typed into a sheet cell not yet left (Ctrl+S, closing the note or app): into the doc first.
       // Its change runs the update listener, which marks the note dirty.
-      if (view) flushSheetEdits(view);
+      if (view) flushGrids(view);
       window.clearTimeout(timer);
       return saver.save(force);
     };
@@ -382,7 +385,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     const unsubscribe = useApp.subscribe((s, prev) => {
       if (s.externalSeq !== prev.externalSeq && s.externalPaths.includes(path)) {
         // A cell being typed in is not "dirty" until written: write it first, so it counts as an unsaved edit.
-        if (view) flushSheetEdits(view);
+        if (view) flushGrids(view);
         if (saver.dirty) return;
         // A write on its way goes first: read before it lands, the disk text would count as the
         // note's own and the write would then overwrite it. (A write that meets the change reports
@@ -398,6 +401,23 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     const editable = () => {
       const s = useApp.getState();
       return !disposed && !readModeRef.current && !s.confirm && s.vault?.root === root;
+    };
+
+    /** Following links: in the note's text and in its table cells. */
+    const links: TableLinkEnv = {
+      path: () => path,
+      // A note link opens in a tab of its own (an open note's tab is reused).
+      follow: (target, heading) => void useApp.getState().followLink(target, heading, { newTab: true }),
+      openPath: (p) => {
+        const st = useApp.getState();
+        const node = findNode(st.tree, p);
+        if (node?.kind === "note") st.openNote(p, undefined, undefined, { newTab: true });
+        else if (node && /\.pdf$/i.test(p)) st.openPdf(p);
+        else if (node) void st.openExternal(p);
+        else st.toast(tx("첨부 파일을 찾을 수 없음: {0}", p), "error");
+      },
+      openUrl: (url) => void openUrl(url).catch(() => {}),
+      clickMode: () => useApp.getState().config.link_click,
     };
 
     setLoadError(null);
@@ -465,21 +485,11 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
                 allowed: editable,
                 refused: () => toast(tx("그사이 노트나 커서 위치가 바뀌어 표를 붙이지 않았습니다. 다시 붙여 넣으세요"), "error"),
               }),
+              tableBlock,
+              tableLinks.of(links),
               wikiLinks({
-                path: () => path,
+                ...links,
                 notes: () => useApp.getState().notes,
-                // A note link opens in a tab of its own (an open note's tab is reused).
-                follow: (target, heading) => void useApp.getState().followLink(target, heading, { newTab: true }),
-                openPath: (p) => {
-                  const st = useApp.getState();
-                  const node = findNode(st.tree, p);
-                  if (node?.kind === "note") st.openNote(p, undefined, undefined, { newTab: true });
-                  else if (node && /\.pdf$/i.test(p)) st.openPdf(p);
-                  else if (node) void st.openExternal(p);
-                  else st.toast(tx("첨부 파일을 찾을 수 없음: {0}", p), "error");
-                },
-                openUrl: (url) => void openUrl(url).catch(() => {}),
-                clickMode: () => useApp.getState().config.link_click,
                 readTarget: async (target) => {
                   const found = await api.resolveLink(target).catch(() => null);
                   if (!found) return null;
@@ -523,6 +533,15 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
                   ] as [string, FormatAction][]
                 ).map(([key, a]) => ({ key, run: (v: EditorView) => (v.dispatch(a(v.state)), true), preventDefault: true })),
                 indentWithTab,
+                // In a table's source, a line break within the cell (FR-EDT-15).
+                {
+                  key: "Shift-Enter",
+                  run: (v) => {
+                    const spec = tableBreak(v.state);
+                    if (spec) v.dispatch(spec);
+                    return !!spec;
+                  },
+                },
                 // Esc switches to read mode. Popups (autocomplete, search) handle Esc first; during IME composition Esc belongs to the IME.
                 { key: "Escape", run: (v) => (v.composing ? false : (setReadMode(true), true)) },
                 ...defaultKeymap,
@@ -574,10 +593,10 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
           root,
           path,
           side,
-          text: () => sheetTextNow(shownView),
+          text: () => gridTextNow(shownView),
           connected: () => !disposed && shownView.dom.isConnected,
           focused: () => shownView.dom.contains(document.activeElement),
-          pending: () => saver.pending() || hasSheetEdits(shownView),
+          pending: () => saver.pending() || hasGridEdits(shownView),
         });
         // An empty note is for writing, not reading.
         if (!text.slice(frontmatterEnd(view.state)).trim() && readModeRef.current) setReadMode(false);
@@ -724,18 +743,18 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
     setFlushEditor((force) => save(force), side, {
       pending: (quitting) => {
         // Before a quit also a cell still being composed, as it has no later save; it stays editable.
-        if (view) flushSheetEdits(view, quitting);
+        if (view) flushGrids(view, quitting);
         return saver.pending();
       },
       discard: () => {
-        if (view) flushSheetEdits(view);
+        if (view) flushGrids(view);
         if (!saver.discard()) return false;
         window.clearTimeout(timer);
         return true;
       },
       gone: (p, byUser) => {
         if (p !== path) return;
-        if (view) flushSheetEdits(view);
+        if (view) flushGrids(view);
         // Deleted by another program: ordinary unsaved text is still saved, which makes the note again.
         noLastSave = byUser || !saver.dirty;
       },
@@ -749,7 +768,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       scrollEl?.removeEventListener("scroll", onScroll);
       // Also a cell still being composed: it has no later save. Not for a deleted note, which that
       // alone would make again; what was typed while the user's delete was under way is kept aside.
-      if (view && !noLastSave) flushSheetEdits(view, true);
+      if (view && !noLastSave) flushGrids(view, true);
       if (noLastSave && saver.dirty) saver.discard();
       window.clearTimeout(timer);
       void saver.dispose();

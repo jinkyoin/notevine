@@ -25,7 +25,11 @@ Range.prototype.getBoundingClientRect ??= () => new DOMRect();
 const vault: VaultInfo = { root: "E:/orca/tmp/vault", name: "vault", drive: null, store_dir: "", store_on_this_pc: false, store_warning: null };
 const PATH = "표.md";
 const FENCE = "```";
-const DOC = `글\n\n${FENCE}sheet\n항목 | 금액\n가 | 1,000\n${FENCE}\n`;
+const DOCS = {
+  sheet: `글\n\n${FENCE}sheet\n항목 | 금액\n가 | 1,000\n${FENCE}\n`,
+  table: "글\n\n| 항목 | 금액 |\n| --- | --- |\n| 가 | 1,000 |\n\n끝\n",
+};
+let DOC: string;
 
 let writes: string[];
 let printed: string[];
@@ -35,8 +39,8 @@ let root: Root;
 const wait = (ms: number) => act(() => new Promise<void>((r) => setTimeout(r, ms)));
 const editors = () => [...host.querySelectorAll<HTMLElement>(".cm-editor")].map((e) => EditorView.findFromDOM(e)!);
 /** The cell of 가 in the given pane's grid. */
-const nameCell = (pane: number) => editors()[pane].dom.querySelectorAll<HTMLInputElement>("input.cm-sheet-cell")[2];
-const typeInto = (input: HTMLInputElement, text: string) =>
+const nameCell = (pane: number) => editors()[pane].dom.querySelectorAll<HTMLTextAreaElement>("textarea.cm-cell-field")[2];
+const typeInto = (input: HTMLTextAreaElement, text: string) =>
   act(() => {
     input.value = text;
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -50,9 +54,10 @@ async function show(panes: ("main" | "side")[]) {
   await vi.waitFor(() => expect(nameCell(panes.length - 1)).toBeTruthy());
 }
 
-describe("what a PDF export or print takes from the editor (FR-EXP-01·02)", () => {
+describe.each(["sheet", "table"] as const)("what a PDF export or print takes from the editor, from a %s (FR-EXP-01·02)", (kind) => {
   const initial = useApp.getState();
   beforeEach(async () => {
+    DOC = DOCS[kind];
     writes = [];
     printed = [];
     vi.spyOn(api, "readNote").mockResolvedValue(DOC);

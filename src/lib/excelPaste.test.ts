@@ -119,9 +119,16 @@ describe("excelRows: text of a cell", () => {
     expect(cell("색이 <font class=font5>다른</font> 글")).toBe("색이 다른 글");
   });
 
-  it("turns a line break in a cell into a space", () => {
-    expect(cell("첫 줄<br>\n    둘째 줄")).toBe("첫 줄 둘째 줄");
-    expect(cell("10<br>20")).toBe("10 20");
+  it("keeps a line break typed in a cell (Alt+Enter) as <br>, its lines trimmed", () => {
+    expect(cell("첫 줄<br>\n    둘째 줄")).toBe("첫 줄<br>둘째 줄");
+    expect(cell("10<br style='mso-data-placement:same-cell;'>20")).toBe("10<br>20");
+    expect(cell("가<br><br>나")).toBe("가<br><br>나");
+    expect(cell("<br>가 <br> ")).toBe("가");
+    expect(cell("<br>")).toBe("");
+  });
+
+  it("marks a cell with several lines that starts with = as text", () => {
+    expect(cell("=1+1<br>둘째")).toBe("'=1+1<br>둘째");
   });
 
   it("turns a tab into a space", () => {

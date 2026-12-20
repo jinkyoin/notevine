@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { evaluateSheet } from "./sheetFormula";
 import { computeTotals, displayCell, formatNumber, parseSheet, serializeSheet } from "./sheet";
 
@@ -94,6 +94,16 @@ describe("computeTotals", () => {
 });
 
 describe("formatNumber / displayCell", () => {
+  it("formats as toLocaleString does, without making a formatter at each call", () => {
+    for (const n of [0, -0, 1.5, -1234.5678901234, 1e21, 5e-324, 5e-11, Infinity, NaN, 123456789012345680000]) {
+      expect(formatNumber(n)).toBe(Number(n.toFixed(10)).toLocaleString("en-US", { maximumFractionDigits: 10 }));
+    }
+    const made = vi.spyOn(Number.prototype, "toLocaleString");
+    formatNumber(1234.5);
+    expect(made).not.toHaveBeenCalled();
+    made.mockRestore();
+  });
+
   it("formats with thousands separators", () => {
     expect(formatNumber(1234567.5)).toBe("1,234,567.5");
     expect(formatNumber(-1200)).toBe("-1,200");

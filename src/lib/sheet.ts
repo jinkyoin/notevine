@@ -62,7 +62,11 @@ export type Total = { kind: "none" } | { kind: "sum"; value: number } | { kind: 
  * any error cell makes it an error. Returns null when no column has a sum or error.
  */
 export function computeTotals(rows: string[][]): Total[] | null {
-  const grid = evaluateSheet(rows);
+  return totalsOf(evaluateSheet(rows));
+}
+
+/** computeTotals for a sheet already evaluated (the editor's grid evaluates it once per keystroke). */
+export function totalsOf(grid: Evaluated[][]): Total[] | null {
   const width = grid.reduce((w, r) => Math.max(w, r.length), 0);
   const totals: Total[] = [];
   for (let c = 0; c < width; c++) {
@@ -88,9 +92,12 @@ function columnTotal(grid: Evaluated[][], col: number): Total {
   return { kind: "sum", value: Number(sum.toFixed(10)) };
 }
 
+/** Made once: toLocaleString makes one at each call, which a sheet of many formulas feels at every key. */
+const NUMBER = new Intl.NumberFormat("en-US", { maximumFractionDigits: 10 });
+
 /** 1234567.5 → "1,234,567.5": thousands separators, up to 10 decimals, float noise removed. */
 export function formatNumber(n: number): string {
-  return Number(n.toFixed(10)).toLocaleString("en-US", { maximumFractionDigits: 10 });
+  return NUMBER.format(Number(n.toFixed(10)));
 }
 
 export function displayCell(e: Evaluated): string {

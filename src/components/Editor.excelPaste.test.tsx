@@ -114,7 +114,8 @@ describe("pasting an Excel table of more than 5,000 cells into a note", () => {
     expect(text().startsWith("앞\n\n```sheet\n1 | 1 | 1 | 1 | 0\n")).toBe(true);
     await act(() => void undo(view()));
     expect(text()).toBe("앞\n\n");
-  });
+    // Drawing a sheet of 5,000 cells (each a wrapping field with its sizer) takes seconds in jsdom on a busy machine.
+  }, 30_000);
 
   const closing: [string, () => void][] = [
     ["Cancel", () => button("취소").click()],

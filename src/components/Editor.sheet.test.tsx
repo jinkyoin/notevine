@@ -55,7 +55,7 @@ const ready = async () => {
   expect(parsed()).toBe(true);
 };
 const text = () => EditorView.findFromDOM(host.querySelector(".cm-editor") as HTMLElement)!.state.doc.toString();
-const cell = () => host.querySelectorAll<HTMLInputElement>("input.cm-sheet-cell")[2];
+const cell = () => host.querySelectorAll<HTMLTextAreaElement>("textarea.cm-sheet-cell")[2];
 /** Types "한" into the cell holding "가"; the IME has not finished it. */
 const compose = () =>
   act(() => {
