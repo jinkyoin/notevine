@@ -15,6 +15,7 @@ mod history;
 mod index;
 mod lock;
 mod mcp;
+mod mentions;
 mod parse;
 mod paths;
 mod plugins;
@@ -277,6 +278,9 @@ pub fn run() {
             filetext::ai_file_text,
             commands::resolve_link,
             commands::backlinks,
+            mentions::cmd::unlinked_mentions,
+            mentions::cmd::link_mentions,
+            mentions::cmd::link_mentions_text,
             commands::delete_entry,
             commands::reveal_entry,
             commands::search,
