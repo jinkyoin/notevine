@@ -1441,7 +1441,11 @@ export const useApp = create<AppStore>((set, get) => {
     },
 
     async backupNow(quiet = false) {
-      if (backingUp) return false;
+      if (backingUp) {
+        // It may be one of the folder open before: that one goes on to its end.
+        if (!quiet) get().toast(tx("앞서 시작한 백업이 아직 끝나지 않았습니다"), "error");
+        return false;
+      }
       backingUp = true;
       try {
         await get().flushEditor();

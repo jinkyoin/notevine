@@ -11,6 +11,7 @@ mod extras;
 mod file_open;
 mod filetext;
 pub mod git_filter;
+pub mod git_net;
 mod history;
 mod index;
 mod lock;
@@ -292,8 +293,14 @@ pub fn run() {
             commands::property_values,
             commands::all_tags,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_, event| {
+            // A backup still waiting for its remote must not leave Git running.
+            if let tauri::RunEvent::Exit = event {
+                git_net::stop_all();
+            }
+        });
 }
 
 #[cfg(test)]

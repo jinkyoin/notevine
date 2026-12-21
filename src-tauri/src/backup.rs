@@ -5,8 +5,10 @@
 //! The index and history databases change all the time and can't be merged, so they
 //! stay out of Git (`.gitignore`); notes, attachments, boards and settings go in.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use chrono::{DateTime, Local};
 use serde::Serialize;
@@ -15,6 +17,7 @@ use tauri::State;
 use crate::commands::AppState;
 use crate::crypt::{CRYPT_FILE, MasterKey, crypt_file_key_id, crypt_file_text, key_id};
 use crate::error::{AppError, AppResult};
+use crate::git_net::{self, NetLimits};
 use crate::trust::vault_root;
 
 #[cfg(windows)]
@@ -100,9 +103,8 @@ fn git(dir: &Path, args: &[&str]) -> AppResult<String> {
     Ok(String::from_utf8_lossy(&out).trim_end().to_string())
 }
 
-/// [`git`] with `input` on stdin (none: stdin is closed) and stdout as it is.
-fn git_bytes(dir: &Path, args: &[&str], input: Option<&[u8]>) -> AppResult<Vec<u8>> {
-    use std::process::Stdio;
+/// Git in `dir` with `args`, hardened the same way for every call.
+fn git_command(dir: &Path, args: &[&str]) -> Command {
     let mut c = Command::new("git");
     // Korean file names as they are, not as "í…".
     c.args(["-c", "core.quotepath=false"])
@@ -115,22 +117,60 @@ fn git_bytes(dir: &Path, args: &[&str], input: Option<&[u8]>) -> AppResult<Vec<u
         // `refs/replace/*` must not make Git show one object in place of another: what
         // is checked has to be exactly what a push sends.
         .env("GIT_NO_REPLACE_OBJECTS", "1")
-        .env("LC_ALL", "C")
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("LC_ALL", "C");
+    silence_limit(&mut c, NetLimits::default().stall);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(CREATE_NO_WINDOW);
     }
-    let mut child = c.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            AppError::System("Git이 설치되어 있지 않습니다. https://git-scm.com 에서 설치해 주세요".into())
-        } else {
-            AppError::Io(e)
-        }
-    })?;
+    c
+}
+
+/// Over http(s) Git itself gives up when not one byte a second moved for `stall`. Set for
+/// local commands too: in a partial clone they fetch what is missing.
+fn silence_limit(c: &mut Command, stall: Duration) {
+    c.env("GIT_HTTP_LOW_SPEED_LIMIT", "1").env("GIT_HTTP_LOW_SPEED_TIME", stall.as_secs().max(1).to_string());
+}
+
+pub(crate) fn spawn_error(e: std::io::Error) -> AppError {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        AppError::System("Git이 설치되어 있지 않습니다. https://git-scm.com 에서 설치해 주세요".into())
+    } else {
+        AppError::Io(e)
+    }
+}
+
+fn git_failed(stdout: &[u8], stderr: &[u8]) -> AppError {
+    let err = String::from_utf8_lossy(stderr).trim().to_string();
+    let err = if err.is_empty() { String::from_utf8_lossy(stdout).trim().to_string() } else { err };
+    if err.to_lowercase().contains("operation too slow") {
+        return AppError::RemoteStalled;
+    }
+    AppError::System(explain(&err))
+}
+
+/// Every Git command that talks to a remote goes through here: it ends when the server
+/// stops answering (see [`git_net`]).
+/// `repo` is the repository the command works on, whose lock files it may leave; none for
+/// a clone, which runs in the folder above the one it makes (that folder may well be in
+/// another repository, whose locks are not this command's).
+fn git_remote(dir: &Path, repo: Option<&Path>, args: &[&str], limits: &NetLimits) -> AppResult<()> {
+    let mut c = git_command(dir, args);
+    silence_limit(&mut c, limits.stall);
+    let out = git_net::run(c, repo, limits)?;
+    if out.status.success() { Ok(()) } else { Err(git_failed(&out.stdout, &out.stderr)) }
+}
+
+/// [`git`] with `input` on stdin (none: stdin is closed) and stdout as it is.
+fn git_bytes(dir: &Path, args: &[&str], input: Option<&[u8]>) -> AppResult<Vec<u8>> {
+    use std::process::Stdio;
+    let mut child = git_command(dir, args)
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(spawn_error)?;
     // From another thread: Git may fill stdout before it has read all of stdin.
     let writer = match (input, child.stdin.take()) {
         (Some(data), Some(mut stdin)) => {
@@ -142,9 +182,7 @@ fn git_bytes(dir: &Path, args: &[&str], input: Option<&[u8]>) -> AppResult<Vec<u
     let out = child.wait_with_output()?;
     let wrote = writer.map(|w| w.join());
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let err = if err.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_string() } else { err };
-        return Err(AppError::System(explain(&err)));
+        return Err(git_failed(&out.stdout, &out.stderr));
     }
     if let Some(wrote) = wrote {
         wrote.map_err(|_| AppError::System("Git에 입력을 넘기지 못했습니다".into()))??;
@@ -168,11 +206,37 @@ fn explain(err: &str) -> String {
         "Git 사용자 이름·이메일이 설정되어 있지 않습니다"
     } else if lower.contains("refusing to merge unrelated histories") {
         "원격 저장소의 기록이 이 노트 폴더와 관련이 없습니다. 원격 저장소 주소를 확인해 주세요"
+    } else if lower.contains(".lock': file exists") {
+        "다른 Git 작업이 진행 중이거나, 중간에 멈춘 작업의 잠금 파일(.lock)이 남아 있습니다. 잠시 뒤 다시 시도하세요"
     } else {
         ""
     };
-    let first = err.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let first = hide_account(err.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim());
     if why.is_empty() { format!("Git 오류: {first}") } else { format!("{why} (Git: {first})") }
+}
+
+/// `text` without what an address in it may carry besides the place: the account, password
+/// or token before `@`, and anything after `?`.
+fn hide_account(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("://") {
+        let (before, after) = rest.split_at(i + 3);
+        out.push_str(before);
+        let end = after.find(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '<' | '>')).unwrap_or(after.len());
+        let (address, tail) = after.split_at(end);
+        // The last `@`: a password put in as it is may hold one itself.
+        let address = address.rsplit_once('@').map_or(address, |(_, place)| place);
+        match address.split_once('?') {
+            Some((place, _)) => {
+                out.push_str(place);
+                out.push_str("?…");
+            }
+            None => out.push_str(address),
+        }
+        rest = tail;
+    }
+    out + rest
 }
 
 fn installed() -> bool {
@@ -265,7 +329,7 @@ pub fn init_in(dir: &Path) -> AppResult<()> {
     if !ignore.exists() {
         std::fs::write(&ignore, GITIGNORE)?;
     }
-    keep_line_endings(dir)?;
+    ensure_config(dir, &line_endings())?;
     // Commits need a name; use one local to this repository when none is set anywhere.
     if git(dir, &["config", "user.name"]).is_err() {
         git(dir, &["config", "user.name", "Notevine"])?;
@@ -276,11 +340,42 @@ pub fn init_in(dir: &Path) -> AppResult<()> {
     Ok(())
 }
 
+/// Settings this repository's own config must hold, with their values.
+type Settings = Vec<(&'static str, String)>;
+
 /// Notes stay byte for byte as saved: Git for Windows would otherwise turn their LF
 /// line ends into CRLF whenever it writes them (a pull, an undone merge).
-fn keep_line_endings(dir: &Path) -> AppResult<()> {
-    if git(dir, &["config", "--local", "core.autocrlf"]).ok().as_deref() != Some("false") {
-        git(dir, &["config", "--local", "core.autocrlf", "false"])?;
+fn line_endings() -> Settings {
+    vec![("core.autocrlf", "false".into())]
+}
+
+/// What `git config --local --get` would say for each key, from one read of the file: the
+/// last of several values, without the files an `include` names. Read again for every
+/// backup and never kept: another program may change the file in between.
+fn local_config(dir: &Path) -> AppResult<HashMap<String, String>> {
+    let git_dir = dir.join(".git");
+    if git_dir.is_dir() && !git_dir.join("config").exists() {
+        return Ok(HashMap::new()); // no settings yet: Git makes the file with the first one
+    }
+    let out = git_bytes(dir, &["config", "--local", "--null", "--list"], None)?;
+    Ok(parse_config(&out))
+}
+
+/// `<key>\n<value>\0` per setting; a key written without `=` comes without the line break.
+fn parse_config(list: &[u8]) -> HashMap<String, String> {
+    let text = String::from_utf8_lossy(list);
+    let entries = text.split('\0').filter(|e| !e.is_empty());
+    entries.map(|e| e.split_once('\n').unwrap_or((e, ""))).map(|(k, v)| (k.into(), v.trim_end().into())).collect()
+}
+
+/// Writes the settings that are missing or different. Anything that can't be read or
+/// written is an error, so a backup stops instead of going on with the wrong filter.
+fn ensure_config(dir: &Path, want: &Settings) -> AppResult<()> {
+    let now = local_config(dir)?;
+    for (k, v) in want {
+        if now.get(*k) != Some(v) {
+            git(dir, &["config", "--local", k, v])?;
+        }
     }
     Ok(())
 }
@@ -315,33 +410,28 @@ fn forget_remote_branches(dir: &Path) -> AppResult<()> {
     Ok(())
 }
 
-/// Registers `notevine` as the repository's filter, diff text converter and merge
+/// What registers `notevine` as the repository's filter, diff text converter and merge
 /// driver. `exe` is written with `/` and in single quotes, so Git's shell takes it as
 /// it is (no `$` or backtick expansion).
-fn configure_filter(dir: &Path, exe: &Path) -> AppResult<()> {
+fn filter_settings(exe: &Path) -> AppResult<Settings> {
     let exe = exe.to_string_lossy().replace('\\', "/");
     if exe.is_empty() || exe.contains('\'') {
         return Err(AppError::System(format!("Notevine 실행 파일 경로를 Git에 넣을 수 없습니다: {exe}")));
     }
     let exe = format!("'{exe}'");
-    for (k, v) in [
+    Ok(vec![
         ("filter.notevine.process", format!("{exe} --git-filter")),
         ("filter.notevine.required", "true".to_string()),
         ("diff.notevine.textconv", format!("{exe} --git-textconv")),
         ("merge.notevine.driver", format!("{exe} --git-merge %O %A %B %P")),
         ("merge.notevine.name", "Notevine 암호화 노트 합치기".to_string()),
-    ] {
-        if git(dir, &["config", "--local", "--get", k]).ok().as_deref() != Some(v.as_str()) {
-            git(dir, &["config", "--local", k, &v])?;
-        }
-    }
-    Ok(())
+    ])
 }
 
 /// Writes this program into an encrypted vault's filter config again (nothing for a
 /// plain vault), so a moved or updated app keeps working before the next backup.
 pub fn refresh_filter(dir: &Path, exe: &Path) -> AppResult<()> {
-    if crypt_state(dir).is_some() { configure_filter(dir, exe) } else { Ok(()) }
+    if crypt_state(dir).is_some() { ensure_config(dir, &filter_settings(exe)?) } else { Ok(()) }
 }
 
 /// Receives the repository at `url` into `dest` (not there yet, or an empty folder).
@@ -349,6 +439,17 @@ pub fn refresh_filter(dir: &Path, exe: &Path) -> AppResult<()> {
 /// then checked out through the filter so the notes arrive as plain text. On any
 /// error `dest` is left as it was found: gone, or empty again.
 pub fn clone_in(url: &str, dest: &Path, key: Option<&MasterKey>, exe: &Path) -> AppResult<()> {
+    clone_with_limits(url, dest, key, exe, &NetLimits::default())
+}
+
+/// [`clone_in`], giving up on a silent remote after `limits`.
+pub fn clone_with_limits(
+    url: &str,
+    dest: &Path,
+    key: Option<&MasterKey>,
+    exe: &Path,
+    limits: &NetLimits,
+) -> AppResult<()> {
     let url = url.trim();
     if url.is_empty() {
         return Err(AppError::System("저장소 주소를 넣어 주세요".into()));
@@ -360,7 +461,7 @@ pub fn clone_in(url: &str, dest: &Path, key: Option<&MasterKey>, exe: &Path) -> 
     if existed && !std::fs::read_dir(dest).is_ok_and(|mut d| d.next().is_none()) {
         return Err(AppError::System("받을 폴더가 비어 있지 않습니다".into()));
     }
-    let Err(first) = clone_into(url, dest, key, exe) else {
+    let Err(first) = clone_into(url, dest, key, exe, limits) else {
         return Ok(());
     };
     let cleaned: std::io::Result<()> = if existed {
@@ -387,14 +488,14 @@ fn has_remote_branches(dir: &Path) -> AppResult<bool> {
     Ok(refs.lines().any(|r| !r.is_empty() && !r.ends_with("/HEAD")))
 }
 
-fn clone_into(url: &str, dest: &Path, key: Option<&MasterKey>, exe: &Path) -> AppResult<()> {
+fn clone_into(url: &str, dest: &Path, key: Option<&MasterKey>, exe: &Path, limits: &NetLimits) -> AppResult<()> {
     let parent = match dest.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
     std::fs::create_dir_all(parent)?;
     let dest_arg = dest.to_string_lossy();
-    git(parent, &["clone", "-q", "--no-checkout", "--", url, &dest_arg])?;
+    git_remote(parent, None, &["clone", "-q", "--no-checkout", "--", url, &dest_arg], limits)?;
 
     // Empty only if the remote has no branches at all. Branches but an unborn HEAD
     // (the remote's default branch is another name) must never pass as an empty remote.
@@ -411,10 +512,11 @@ fn clone_into(url: &str, dest: &Path, key: Option<&MasterKey>, exe: &Path) -> Ap
             ));
         }
     }
-    keep_line_endings(dest)?;
+    let mut settings = line_endings();
     if encrypted {
-        configure_filter(dest, exe)?;
+        settings.extend(filter_settings(exe)?);
     }
+    ensure_config(dest, &settings)?;
     if git(dest, &["config", "user.name"]).is_err() {
         git(dest, &["config", "user.name", "Notevine"])?;
     }
@@ -501,7 +603,7 @@ pub fn enable_encryption_in(
     // Encrypted from here on, even if a later step fails: the next backup sees the
     // marker and the filter config and refuses to commit plain text.
     write_if_changed(&dir.join(CRYPT_FILE), &crypt_file_text(key))?;
-    configure_filter(dir, exe)?;
+    ensure_config(dir, &filter_settings(exe)?)?;
     write_if_changed(&dir.join(".gitattributes"), GITATTRIBUTES)?;
     ignore_moved_aside(dir)?;
     if let Some(url) = kept_remote {
@@ -700,10 +802,24 @@ pub fn backup_in(dir: &Path, message: &str, key: Option<&MasterKey>) -> AppResul
 /// the `notevine` program Git runs as the filter, written again on every backup so a
 /// moved or updated app keeps working.
 pub fn backup_with_exe(dir: &Path, message: &str, key: Option<&MasterKey>, exe: &Path) -> AppResult<BackupResult> {
+    backup_with_limits(dir, message, key, exe, &NetLimits::default())
+}
+
+/// [`backup_with_exe`], giving up on a silent remote after `limits`. What was committed on
+/// this PC before that stays, and the next backup sends it.
+pub fn backup_with_limits(
+    dir: &Path,
+    message: &str,
+    key: Option<&MasterKey>,
+    exe: &Path,
+    limits: &NetLimits,
+) -> AppResult<BackupResult> {
     if !is_repo(dir) {
         init_in(dir)?;
     }
-    keep_line_endings(dir)?;
+    // Locks of a fetch or push the app ended as it closed last time.
+    git_net::clear_left_locks(dir);
+    let mut settings = line_endings();
     let crypt = crypt_state(dir);
     // This vault's key (only for an encrypted vault).
     let mut vault_key = None;
@@ -716,8 +832,9 @@ pub fn backup_with_exe(dir: &Path, message: &str, key: Option<&MasterKey>, exe: 
         write_if_changed(&dir.join(".gitattributes"), GITATTRIBUTES)?;
         write_if_changed(&dir.join(CRYPT_FILE), &crypt_file_text(key))?;
         ignore_moved_aside(dir)?;
-        configure_filter(dir, exe)?;
+        settings.extend(filter_settings(exe)?);
     }
+    ensure_config(dir, &settings)?;
     let mut r = BackupResult::default();
     if let Some(id) = &crypt
         && git(dir, &["rev-parse", "-q", "--verify", "HEAD"]).is_err()
@@ -726,7 +843,12 @@ pub fn backup_with_exe(dir: &Path, message: &str, key: Option<&MasterKey>, exe: 
         // A fresh encrypted folder (no backup yet) whose remote already holds this
         // vault's notes: start from them instead of committing the three app files as an
         // unrelated history. Only the files the app just wrote are replaced.
-        git(dir, &["fetch", "-q", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*"])?;
+        git_remote(
+            dir,
+            Some(dir),
+            &["fetch", "-q", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*"],
+            limits,
+        )?;
         let branch = git(dir, &["symbolic-ref", "--short", "HEAD"])?;
         let remote_branch = format!("origin/{branch}");
         if git(dir, &["rev-parse", "--verify", "-q", &remote_branch]).is_ok() {
@@ -780,7 +902,7 @@ pub fn backup_with_exe(dir: &Path, message: &str, key: Option<&MasterKey>, exe: 
     // `--prune`: branches deleted there (or from a corrected address) don't linger here.
     // Every branch, whatever `remote.origin.fetch` says (a single-branch clone fetches
     // only its own), so an encrypted branch of another name is always seen.
-    git(dir, &["fetch", "-q", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*"])?;
+    git_remote(dir, Some(dir), &["fetch", "-q", "--prune", "origin", "+refs/heads/*:refs/remotes/origin/*"], limits)?;
     if crypt.is_none() && remote_has_encrypted_branch(dir)? {
         // A plain vault never merges from or sends to an encrypted repository.
         return Err(AppError::System(ENCRYPTED_REMOTE.into()));
@@ -835,7 +957,8 @@ pub fn backup_with_exe(dir: &Path, message: &str, key: Option<&MasterKey>, exe: 
             }
         }
         // Only the branch: an annotated tag (its message is plain text) never goes along.
-        git(dir, &["-c", "push.followTags=false", "push", "--no-follow-tags", "-q", "-u", "origin", &branch])?;
+        let push = ["-c", "push.followTags=false", "push", "--no-follow-tags", "-q", "-u", "origin", &branch];
+        git_remote(dir, Some(dir), &push, limits)?;
         r.pushed = true;
     }
     Ok(r)
@@ -1070,12 +1193,71 @@ mod tests {
         }
         let tmp = tempfile::tempdir().unwrap();
         git(tmp.path(), &["init", "-q"]).unwrap();
-        configure_filter(tmp.path(), Path::new(r#"C:\a $b`c"\notevine.exe"#)).unwrap();
+        let want = filter_settings(Path::new(r#"C:\a $b`c"\notevine.exe"#)).unwrap();
+        ensure_config(tmp.path(), &want).unwrap();
         assert_eq!(
             git(tmp.path(), &["config", "--local", "--get", "filter.notevine.process"]).unwrap(),
             r#"'C:/a $b`c"/notevine.exe' --git-filter"#
         );
-        assert!(configure_filter(tmp.path(), Path::new(r"C:\it's\notevine.exe")).is_err());
+        assert!(filter_settings(Path::new(r"C:\it's\notevine.exe")).is_err());
+    }
+
+    #[test]
+    fn accounts_and_tokens_in_an_address_are_not_shown() {
+        let shown = |e: &str| explain(e);
+        let e = shown("fatal: unable to access 'https://me:ghp_s3cret@github.com/me/notes.git/': Could not resolve");
+        assert!(e.contains("'https://github.com/me/notes.git/'"), "{e}");
+        assert!(!e.contains("s3cret") && !e.contains("me:"), "{e}");
+        assert_eq!(
+            hide_account("https://ghp_x@a.kr/n https://u:p@ss@b.kr/m?token=t'"),
+            "https://a.kr/n https://b.kr/m?…'"
+        );
+        assert_eq!(hide_account("git@github.com:me/notes.git"), "git@github.com:me/notes.git");
+        assert_eq!(hide_account("fatal: 한글 오류"), "fatal: 한글 오류");
+    }
+
+    #[test]
+    fn reading_the_settings_at_once_says_what_reading_each_would() {
+        if !installed() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]).unwrap();
+        fs::write(dir.join("more.config"), "[core]\n\tautocrlf = input\n[x]\n\tonlythere = 1\n").unwrap();
+        let more = dir.join("more.config").to_string_lossy().replace('\\', "/");
+        let config = fs::read_to_string(dir.join(".git/config")).unwrap()
+            + "[CORE]\n\tAutoCRLF = true\n\tautocrlf = false\n"
+            + "[filter \"notevine\"]\n\tprocess = first\n\tprocess = \"last \\\\ = \\\"x\\\" ; y  \"\n\trequired\n"
+            + "[filter \"Notevine\"]\n\tprocess = other case\n"
+            + "[merge \"notevine\"]\n\tname = \"줄 하나\\n줄 둘\\n\"\n\tdriver =\n"
+            + &format!("[include]\n\tpath = \"{more}\"\n");
+        fs::write(dir.join(".git/config"), config).unwrap();
+
+        let all = local_config(dir).unwrap();
+        for k in [
+            "core.autocrlf",
+            "filter.notevine.process",
+            "filter.notevine.required",
+            "filter.Notevine.process",
+            "merge.notevine.name",
+            "merge.notevine.driver",
+            "diff.notevine.textconv",
+            "x.onlythere",
+            "core.quotepath", // given with `-c`
+        ] {
+            let one = git(dir, &["config", "--local", "--get", k]).ok();
+            assert_eq!(all.get(k), one.as_ref(), "{k}");
+        }
+        assert_eq!(all["core.autocrlf"], "false");
+        assert_eq!(all["merge.notevine.name"], "줄 하나\n줄 둘");
+        assert!(!all.contains_key("x.onlythere"));
+
+        // Broken settings are an error, not "no settings".
+        fs::write(dir.join(".git/config"), "[broken\n").unwrap();
+        assert!(ensure_config(dir, &line_endings()).is_err());
+        fs::remove_file(dir.join(".git/config")).unwrap();
+        assert!(local_config(dir).unwrap().is_empty());
     }
 
     #[test]
@@ -1108,7 +1290,7 @@ mod tests {
         git(tmp.path(), &["clone", "-q", &url, "b"]).unwrap();
         git(&b, &["config", "user.name", "b"]).unwrap();
         git(&b, &["config", "user.email", "b@x"]).unwrap();
-        keep_line_endings(&b).unwrap();
+        ensure_config(&b, &line_endings()).unwrap();
         assert!(b.join("회의.md").exists());
         fs::write(b.join("아이디어.md"), "새 생각\n").unwrap();
         assert!(backup_in(&b, "B", None).unwrap().pushed);
