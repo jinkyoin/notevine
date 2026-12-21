@@ -83,6 +83,23 @@ export interface SheetMergeEnv {
 /** Without it, cells are merged only when no text is at stake. */
 export const sheetMergeEnv = Facet.define<SheetMergeEnv, SheetMergeEnv | undefined>({ combine: (v) => v[0] });
 
+/**
+ * In a sheet of more cells than this, a column that typing widens gets room for what comes next, ROOM em of it: a column
+ * made wider lays out and draws the whole table again, which a large sheet would feel at every key.
+ */
+const LARGE = 500;
+const ROOM = 8;
+
+/**
+ * Whether the mouse (or a finger) was used last, not the keyboard. Asked as a cell is left: a press leaves it before the
+ * browser has put the caret, and may be the first of two, so nothing may move under it.
+ */
+let pressed = false;
+if (typeof document !== "undefined") {
+  document.addEventListener("mousedown", () => (pressed = true), true);
+  document.addEventListener("keydown", () => (pressed = false), true);
+}
+
 /** About the height of a cell of one row, in px. */
 const LINE = 28;
 
@@ -115,6 +132,8 @@ class SheetGrid {
   private dirty = false;
   private composing = false;
   private font: ReturnType<typeof gridFont> | null = null;
+  /** The columns that may be wider than their text needs (see fitRoomy). */
+  private roomy = new Set<number>();
   private commitAfterComposition = false;
   private lastFrom: number;
 
@@ -256,6 +275,7 @@ class SheetGrid {
    * fixed): what is typed changes the height of a row, never the layout of the whole sheet.
    */
   private columns(width: number, ev: Evaluated[][]) {
+    this.roomy.clear();
     this.font = gridFont();
     const cols = el("colgroup");
     const add = (w: number) => {
@@ -281,15 +301,34 @@ class SheetGrid {
     return columnWidth(texts, this.font!, (r) => (r === last ? "heavy" : r === 0));
   }
 
-  /** Sets column `c` to the width its text needs now. `grow`: only wider (while typing, the text would jump about). */
+  /**
+   * Sets column `c` to the width its text needs now. `grow`: only wider (while typing, the text would jump about), in a
+   * large sheet with room to type on; fitRoomy takes that back.
+   */
   private fitColumn(c: number, grow: boolean, at?: { r: number; text: string }, ev = evaluateSheet(this.rows), totals = totalsOf(ev)) {
     const col = this.table.querySelector("colgroup")?.children[c + 1] as HTMLElement | undefined;
     if (!col || !this.font) return;
     const now = parseFloat(col.style.width);
-    const w = this.columnOf(c, ev, at, totals);
+    let w = this.columnOf(c, ev, at, totals);
     if (w === now || (grow && w < now)) return;
+    if (grow && this.rows.length * this.width() > LARGE) {
+      const { size } = this.font;
+      const widest = 20 * size; // no text needs more, only a number (columnWidth)
+      w = w > widest ? w + ROOM * size : Math.min(widest, w + ROOM * size);
+      this.roomy.add(c);
+    }
     col.style.width = `${w}px`;
     this.table.style.width = `${parseFloat(this.table.style.width) + w - now}px`;
+  }
+
+  /**
+   * The columns typed in are as wide as their text again: when a cell is left with a key. Left with the mouse (`pressed`)
+   * they stay as they are, till a key leaves a cell or the grid is drawn anew.
+   */
+  private fitRoomy(ev: Evaluated[][]) {
+    const totals = totalsOf(ev);
+    for (const c of this.roomy) this.fitColumn(c, false, undefined, ev, totals);
+    this.roomy.clear();
   }
 
   /** See refitGrids. */
@@ -748,7 +787,8 @@ class SheetGrid {
       const ev = evaluateSheet(this.rows);
       setField(cell.input, this.display(cell.r, cell.c, ev));
       this.mark(cell.input, cell.r, cell.c, ev, false);
-      this.fitColumn(cell.c, false, undefined, ev);
+      this.roomy.add(cell.c);
+      if (!pressed) this.fitRoomy(ev);
       if (this.composing) this.commitAfterComposition = true;
       // Removed from the page mid-update: detach() saves the text instead.
       else if (this.dom.isConnected) this.leave();
@@ -784,7 +824,9 @@ class SheetGrid {
     });
     // Buttons: keep the focus in the cell being edited; act on click.
     d.addEventListener("mousedown", (e) => {
-      if ((e.target as HTMLElement).closest("button")) e.preventDefault();
+      // Nor may a row number, a column letter or a total take it: it would go to the note, whose cursor then stands in the
+      // block and has its source shown instead of the grid. With no cell in use, a total may be selected, to be copied.
+      if ((e.target as HTMLElement).closest(this.at ? "button, th, .cm-sheet-total" : "button, th")) e.preventDefault();
       this.drag = null;
       const input = besideText(e.target);
       const cell = cellOf(input ?? e.target);
