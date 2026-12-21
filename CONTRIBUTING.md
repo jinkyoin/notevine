@@ -30,6 +30,7 @@ npm run tauri dev
 | `src-tauri/src/workspace.rs`, `extras.rs` | 설정·프리셋·템플릿, 히스토리 복원·비교, 첨부 |
 | `src-tauri/src/ai.rs`, `ai_api.rs`, `src/ai.ts`, `src/aiStore.ts` | AI 도우미: Claude Code·Codex CLI 감지·실행, API 키·Ollama 연결, 관련 노트 찾기, 질의·작성 흐름 |
 | `src-tauri/src/drive.rs` | Google Drive·OneDrive 폴더: 앱 데이터를 드라이브 밖에 두기, 잠긴 파일 재시도 |
+| `src-tauri/src/git_net.rs` | 원격과 통신하는 Git(clone·fetch·push) 실행: 진행이 없거나 로그인을 마치지 않으면 끝낸다 |
 | `src-tauri/src/backup.rs`, `trust.rs` | Git 백업, 받은 노트 폴더가 이 PC에서 스스로 정하지 못하게 하는 허락 기록 |
 | `src-tauri/src/plugins.rs`, `src/plugins.ts` | 플러그인 찾기, 샌드박스 프레임과 권한 확인 |
 | `src-tauri/src/web.rs`, `canvas.rs`, `tray.rs`, `recent.rs`, `paths.rs` | 웹 페이지 클립, 캔버스 파일, 트레이, 최근 노트 폴더, 경로 규칙 |

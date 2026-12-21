@@ -29,6 +29,14 @@ pub enum AppError {
     Json(#[from] serde_json::Error),
     #[error("앱 데이터베이스(검색 색인·히스토리) 오류: {0}")]
     Db(#[from] rusqlite::Error),
+    /// The Git remote took the connection but nothing moved for `NetLimits::stall`.
+    #[error(
+        "원격 저장소가 3분 동안 응답하지 않아 연결을 끊었습니다. 인터넷 연결과 서버 상태를 확인한 뒤 다시 시도하세요"
+    )]
+    RemoteStalled,
+    /// A Git sign-in window waited for `NetLimits::login`.
+    #[error("원격 저장소 로그인을 10분 동안 마치지 않아 멈췄습니다. 다시 시도해 로그인 창에서 로그인하세요")]
+    LoginTimeout,
     /// The OS or a library refused (tray, start-up entry, network...).
     #[error("{0}")]
     System(String),
@@ -49,6 +57,8 @@ impl AppError {
             AppError::Trash(_) => "trash",
             AppError::Json(_) => "json",
             AppError::Db(_) => "db",
+            AppError::RemoteStalled => "remote_stalled",
+            AppError::LoginTimeout => "login_timeout",
             AppError::System(_) => "system",
         }
     }
