@@ -131,11 +131,13 @@ pub struct Vault {
 /// Where a board save went ([`Vault::save_board`]).
 #[derive(Debug, Clone, Serialize)]
 pub struct BoardSaved {
-    /// The path written: the board's own, or a conflict copy beside the board's new path
-    /// after a rename or move.
+    /// The path written: the board's own, or a conflict copy.
     pub path: String,
-    /// The board was renamed or moved while the save waited, so `path` is a copy beside it.
+    /// `path` is a copy: the board was renamed or moved while the save waited, or it changed on
+    /// disk since the page took it in.
     pub conflict: bool,
+    /// The conflict is a rename or move; the copy is beside the board's new path.
+    pub moved: bool,
 }
 
 /// What has to be on disk for [`Vault::replace_note`] to put a new text there. Looked at again
@@ -454,24 +456,46 @@ impl Vault {
         Ok(true)
     }
 
-    /// Saves a board from its page ([`Self::save_text`]). A save that waited while the board
-    /// was renamed or moved goes to a conflict copy beside the board's new path; it never
-    /// brings the old file back nor writes over the moved one. Returns where it went.
-    pub fn save_board(&self, rel: &str, content: &str) -> AppResult<BoardSaved> {
+    /// Saves a board from its page. `base` is the text the page's board was made from (as it read
+    /// or last saved it); without it, the text the app last knew counts. A file that holds
+    /// anything else was changed by another program: it stays, and the page's board goes to a
+    /// conflict copy beside it (NFR-REL-02). The app's known text alone is not enough, since any
+    /// read of the file moves it on while the page still shows the board from before.
+    ///
+    /// A save that waited while the board was renamed or moved goes to a conflict copy beside
+    /// the board's new path; it never brings the old file back nor writes over the moved one.
+    /// Returns where it went.
+    pub fn save_board(&self, rel: &str, content: &str, base: Option<&str>) -> AppResult<BoardSaved> {
         let rel = normalize_rel(rel);
-        let Some(to) = self.moved_target(&rel)? else {
-            self.save_text(&rel, content)?;
-            return Ok(BoardSaved { path: rel, conflict: false });
-        };
-        let dir = parent_rel(&to).to_string();
-        let stem = file_name(&to).trim_end_matches(".canvas").to_string();
+        if let Some(to) = self.moved_target(&rel)? {
+            return Ok(BoardSaved { path: self.board_copy(&to, content)?, conflict: true, moved: true });
+        }
+        let abs = self.abs(&rel)?;
+        let base = base.map(content_hash).or_else(|| self.known().get(&rel).cloned());
+        // A board the app knows nothing of may only be made, not replaced.
+        let expect = base.as_deref().map_or(Expect::Absent, Expect::Unchanged);
+        drive::wait_together(|| {
+            // Checked before writing and again right before every try to replace the file, as
+            // for a note ([`Self::save_over`]).
+            if drive::retry_locked(|| expect.holds(&abs))? && self.replace_note(&rel, content, expect)? {
+                self.known().insert(rel.clone(), content_hash(content));
+                return Ok(BoardSaved { path: rel.clone(), conflict: false, moved: false });
+            }
+            Ok(BoardSaved { path: self.board_copy(&rel, content)?, conflict: true, moved: false })
+        })
+    }
+
+    /// Writes `content` next to the board `rel` as "이름 (충돌 2026-10-28 1432).canvas".
+    fn board_copy(&self, rel: &str, content: &str) -> AppResult<String> {
+        let dir = parent_rel(rel).to_string();
+        let stem = file_name(rel).trim_end_matches(".canvas").to_string();
         let stamp = chrono::Local::now().format("%Y-%m-%d %H%M");
         loop {
             let copy = join_rel(&dir, &self.unique_name(&dir, &format!("{stem} (충돌 {stamp})"), ".canvas")?);
             // Another program may take the name first: then the next free one.
             if self.replace_note(&copy, content, Expect::Absent)? {
                 self.known().insert(copy.clone(), content_hash(content));
-                return Ok(BoardSaved { path: copy, conflict: true });
+                return Ok(copy);
             }
         }
     }
@@ -1463,7 +1487,7 @@ mod tests {
         let (dir, v) = vault();
         v.save_text("보드.canvas", "{}").unwrap();
         v.rename("보드.canvas", "계획", true).unwrap();
-        let saved = v.save_board("보드.canvas", "{\"nodes\":[]}").unwrap();
+        let saved = v.save_board("보드.canvas", "{\"nodes\":[]}", None).unwrap();
         assert!(saved.conflict, "{saved:?}");
         assert!(saved.path.starts_with("계획 (충돌 ") && saved.path.ends_with(".canvas"), "{saved:?}");
         assert!(!dir.path().join("보드.canvas").exists());
@@ -1513,14 +1537,14 @@ mod tests {
         fs::remove_file(dir.path().join("계획.canvas")).unwrap();
         fs::write(dir.path().join("계획.canvas"), "{}").unwrap();
         // before the watcher: a copy beside the board made again
-        let saved = v.save_board("보드.canvas", "{\"a\":1}").unwrap();
+        let saved = v.save_board("보드.canvas", "{\"a\":1}", None).unwrap();
         let copy = saved.path;
         assert!(saved.conflict);
         assert!(copy.starts_with("계획 (충돌 ") && copy.ends_with(".canvas"), "{copy}");
         assert_eq!(fs::read_to_string(dir.path().join("계획.canvas")).unwrap(), "{}");
         // after it: the late save stays on its own path
         v.on_external_remove("계획.canvas").unwrap();
-        assert_eq!(v.save_board("보드.canvas", "{\"a\":2}").unwrap().path, "보드.canvas");
+        assert_eq!(v.save_board("보드.canvas", "{\"a\":2}", None).unwrap().path, "보드.canvas");
         assert_eq!(fs::read_to_string(dir.path().join("계획.canvas")).unwrap(), "{}");
     }
 
@@ -2005,11 +2029,92 @@ mod tests {
         v.save_text("계획.canvas", "{}").unwrap();
         v.rename("계획.canvas", "일정", true).unwrap();
         let taken = take_the_name_being_written(dir.path(), &v);
-        let saved = v.save_board("계획.canvas", "{\"nodes\":[]}").unwrap();
+        let saved = v.save_board("계획.canvas", "{\"nodes\":[]}", None).unwrap();
         let taken = taken.lock().unwrap().clone();
         assert!(saved.conflict);
         assert_eq!(fs::read_to_string(&taken).unwrap(), "밖에서 만든 글");
         assert_eq!(fs::read_to_string(dir.path().join(&saved.path)).unwrap(), "{\"nodes\":[]}");
+    }
+
+    /// The board as the page read it, another program's text on disk, and the page's own.
+    const BOARD: &str = "{\"nodes\":[]}";
+    const BOARD_OUTSIDE: &str = "{\"nodes\":[],\"밖\":1}";
+    const BOARD_MINE: &str = "{\"nodes\":[],\"앱\":1}";
+
+    fn assert_board_conflict(dir: &Path, saved: &BoardSaved) {
+        assert!(saved.conflict && !saved.moved, "{saved:?}");
+        assert!(saved.path.starts_with("보드 (충돌 ") && saved.path.ends_with(".canvas"), "{saved:?}");
+        assert_eq!(fs::read_to_string(dir.join("보드.canvas")).unwrap(), BOARD_OUTSIDE);
+        assert_eq!(fs::read_to_string(dir.join(&saved.path)).unwrap(), BOARD_MINE);
+    }
+
+    #[test]
+    fn a_board_save_never_writes_over_an_outside_edit() {
+        let (dir, v) = vault();
+        v.save_text("보드.canvas", BOARD).unwrap();
+        fs::write(dir.path().join("보드.canvas"), BOARD_OUTSIDE).unwrap();
+        assert_board_conflict(dir.path(), &v.save_board("보드.canvas", BOARD_MINE, Some(BOARD)).unwrap());
+        // Without the page's text, what the app last knew counts.
+        let again = v.save_board("보드.canvas", BOARD_MINE, None).unwrap();
+        assert_board_conflict(dir.path(), &again);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count(), 3);
+    }
+
+    #[test]
+    fn a_board_read_again_elsewhere_does_not_hide_the_outside_edit() {
+        // Any read makes the disk text the app's known one; the page still shows the text before.
+        let (dir, v) = vault();
+        v.save_text("보드.canvas", BOARD).unwrap();
+        fs::write(dir.path().join("보드.canvas"), BOARD_OUTSIDE).unwrap();
+        v.read_note("보드.canvas").unwrap();
+        assert_board_conflict(dir.path(), &v.save_board("보드.canvas", BOARD_MINE, Some(BOARD)).unwrap());
+    }
+
+    #[test]
+    fn a_board_unknown_to_the_app_is_not_written_over() {
+        // Removed and made again by another program: the watcher forgot the old one.
+        let (dir, v) = vault();
+        v.save_text("보드.canvas", BOARD).unwrap();
+        v.on_external_remove("보드.canvas").unwrap();
+        fs::write(dir.path().join("보드.canvas"), BOARD_OUTSIDE).unwrap();
+        assert_board_conflict(dir.path(), &v.save_board("보드.canvas", BOARD_MINE, None).unwrap());
+    }
+
+    #[test]
+    fn boards_saved_in_turn_and_a_board_deleted_outside_are_written() {
+        let (dir, v) = vault();
+        v.save_text("보드.canvas", BOARD).unwrap();
+        assert!(!v.save_board("보드.canvas", BOARD_MINE, Some(BOARD)).unwrap().conflict);
+        assert!(!v.save_board("보드.canvas", BOARD, Some(BOARD_MINE)).unwrap().conflict);
+        fs::remove_file(dir.path().join("보드.canvas")).unwrap();
+        assert!(!v.save_board("보드.canvas", BOARD_MINE, Some(BOARD)).unwrap().conflict);
+        assert_eq!(fs::read_to_string(dir.path().join("보드.canvas")).unwrap(), BOARD_MINE);
+    }
+
+    #[test]
+    fn an_outside_edit_right_before_a_board_is_replaced_is_kept() {
+        let (dir, v) = vault();
+        v.save_text("보드.canvas", BOARD).unwrap();
+        let file = dir.path().join("보드.canvas");
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || fs::write(file, BOARD_OUTSIDE).unwrap()));
+        assert_board_conflict(dir.path(), &v.save_board("보드.canvas", BOARD_MINE, Some(BOARD)).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_outside_edit_while_a_board_save_waits_for_a_lock_is_kept() {
+        let (dir, v) = vault();
+        v.save_text("보드.canvas", BOARD).unwrap();
+        let file = dir.path().join("보드.canvas");
+        let held = std::sync::Arc::new(Mutex::new(None));
+        let held2 = held.clone();
+        *v.before_replace.lock().unwrap() = Some(Box::new(move || {
+            let f = file.clone();
+            *held2.lock().unwrap() = Some(held_while(&file, move || fs::write(f, BOARD_OUTSIDE).unwrap()));
+        }));
+        let saved = v.save_board("보드.canvas", BOARD_MINE, Some(BOARD)).unwrap();
+        held.lock().unwrap().take().unwrap().join().unwrap();
+        assert_board_conflict(dir.path(), &saved);
     }
 
     #[test]

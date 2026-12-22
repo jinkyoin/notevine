@@ -895,7 +895,7 @@ mod held_file_tests {
         {
             let guard = app.vault.lock().unwrap();
             let v = guard.as_ref().unwrap();
-            v.save_board("계획.canvas", "{}").unwrap();
+            v.save_board("계획.canvas", "{}", None).unwrap();
             v.create_note("", Some("메모"), "메모").unwrap();
             crate::workspace::save_config(v, &crate::workspace::load_config(v).unwrap()).unwrap();
         }
@@ -926,7 +926,7 @@ mod held_file_tests {
     fn the_window_is_free_while_a_rename_waits_for_a_board() {
         let app = App::new();
         let board = r#"{"nodes":[{"id":"1","type":"file","file":"a.md"}],"edges":[]}"#;
-        app.vault.lock().unwrap().as_ref().unwrap().save_board("계획.canvas", board).unwrap();
+        app.vault.lock().unwrap().as_ref().unwrap().save_board("계획.canvas", board, None).unwrap();
         let held = hold(&app.path("계획.canvas"), NOT_REPLACED);
         let renaming = app.start(|t, v| relocate(t, v, "a.md", true, |v| v.rename_notes("a.md", "c", true)));
         let longest = app.longest_wait_of_the_window(ms(1000));

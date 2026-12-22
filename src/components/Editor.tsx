@@ -38,7 +38,7 @@ import { takeOutKept } from "../lib/keptNote";
 import { draftToOffer, dropDraft, dropExtraDraft, extraDrafts, keepBeside, keepDraft, pruneDrafts, retryDraftMoves, type Draft } from "../lib/drafts";
 import { saveConflictCopy } from "../lib/noteConflict";
 import { holdUnkept, registerOpenEditor } from "../lib/emergency";
-import { registerLiveEditor } from "../lib/liveEditors";
+import { editorOpening, registerLiveEditor } from "../lib/liveEditors";
 import { createSaver } from "../lib/noteSaver";
 import { switchGuard } from "../editor/switchGuard";
 import { installNoteZoom, onNoteZoom } from "../lib/noteZoom";
@@ -422,6 +422,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
 
     setLoadError(null);
     setSaveState("saved");
+    const opened = editorOpening(root, path);
     api
       .readNote(path)
       .then((text) => {
@@ -567,11 +568,12 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         if (!side && scrollEl) {
           unregisterOutline = setOutlineHost({ path, view, scroller: scrollEl, pinned: () => pinned.current, readMode: () => readModeRef.current });
         }
-        // Other screens (unlinked mentions) change this note through here, not on disk (FR-LNK-08).
+        // Other screens (unlinked mentions, the store's editNote) change this note through here, not on disk (FR-LNK-08).
         unregisterLive = registerLiveEditor({
           root,
           path,
           side,
+          opened: text,
           text: () => (view && !disposed ? view.state.doc.toString() : null),
           replace: (before, next) => {
             const v = view;
@@ -676,7 +678,8 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
         const inTree = document.activeElement?.closest(".tree") != null;
         if (!useApp.getState().editing && !readModeRef.current && !inTree) view.focus();
       })
-      .catch((e) => !disposed && setLoadError(errorMessage(e)));
+      .catch((e) => !disposed && setLoadError(errorMessage(e)))
+      .finally(opened);
 
     /** Text kept aside when it could not be saved: put it back in, or let it go. */
     const offerDraft = async (draft: Draft) => {
@@ -783,6 +786,7 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
       unregisterShown();
       unregisterOutline();
       unregisterLive();
+      opened();
       setFlushEditor(async () => {}, side);
       viewRef.current = null;
       setReadText(null);

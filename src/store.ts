@@ -44,8 +44,9 @@ import {
 import { nextAfterClose, samePath } from "./lib/rail";
 import { dropSnapshot, keepSnapshot, takeSnapshot, type VaultSnapshot } from "./lib/vaultMemory";
 import { moveDrafts } from "./lib/drafts";
-import { closingSavesSettled } from "./lib/noteSaver";
-import { canvasSavesSettled, queueCanvasSave } from "./lib/canvasSaves";
+import { closingSaves, closingSavesSettled } from "./lib/noteSaver";
+import { liveEditors, openingEditors, type LiveEditor } from "./lib/liveEditors";
+import { boardsFailed, canvasSaveFailures, canvasSavesSettled, queueCanvasSave } from "./lib/canvasSaves";
 import { saveKeptBoards } from "./lib/keptBoards";
 import { useAi } from "./aiStore";
 import { markVaultClosing, vaultHoldReason } from "./lib/vaultHold";
@@ -1263,23 +1264,59 @@ export const useApp = create<AppStore>((set, get) => {
     },
 
     async editNote(path, fn, failed) {
-      if (get().openPath === path && get().editorApi) {
-        if (get().editText(fn)) return true;
+      const root = get().vault?.root ?? "";
+      const refuse = () => {
         get().toast(failed, "error");
         return false;
-      }
-      try {
-        // The right pane may hold unsaved edits of this note.
-        await get().flushEditor();
-        const next = fn(await api.readNote(path));
-        if (next === null) {
-          get().toast(failed, "error");
-          return false;
+      };
+      /**
+       * Puts the change into the editors showing the note (both panes), not on disk: an editor writes
+       * its own text at its next save, over anything put in the file behind its back. All or none.
+       * Worked out and put in without waiting in between, so nothing typed can fall out. True also
+       * when the save after it fails: the editor holds the change, says so and tries again.
+       */
+      const inEditors = async (editors: LiveEditor[]) => {
+        // What was typed goes first, as a version of its own; this also takes in a sheet cell being written.
+        for (const e of editors) void e.save(false);
+        const plans = editors.map((e) => {
+          const before = e.text();
+          return { e, before, next: before === null ? null : fn(before) };
+        });
+        if (plans.some((p) => p.next === null)) return refuse();
+        for (const { e, before, next } of plans) {
+          // An editor that takes no changes now (switchGuard) still holds the text from before.
+          if (!e.replace(before!, next!) || (next !== before && e.text() === before)) return refuse();
         }
+        for (const e of editors) await e.save(true);
+        return true;
+      };
+      try {
+        let before: string;
+        let next: string | null;
+        for (;;) {
+          const editors = liveEditors(root, path);
+          if (editors.length) return await inEditors(editors);
+          const opening = openingEditors(root, path);
+          if (opening.length) await Promise.all(opening);
+          else if (closingSaves()) await closingSavesSettled(); // a closed editor's last text may still be on its way
+          else {
+            before = await api.readNote(path);
+            // Opened, or being opened, while it was read: through that editor instead.
+            if (!liveEditors(root, path).length && !openingEditors(root, path).length) break;
+          }
+        }
+        // The same path in another folder is another note (FR-VLT-07).
+        if ((get().vault?.root ?? "") !== root) throw new Error(tx("노트 폴더가 바뀌었습니다"));
+        next = fn(before);
+        if (next === null) return refuse();
         const out = await api.writeNote(path, next, true);
         if (out.conflict) get().toast(tx("다른 프로그램이 동시에 고쳐서 \"{0}\"로 따로 저장했습니다", out.conflict), "error");
         get().noteSaved();
-        return true;
+        if (out.conflict || next === before) return true;
+        // An editor opened during the write may have read the text from before it: the change goes in there too.
+        await Promise.all(openingEditors(root, path));
+        const stale = liveEditors(root, path).filter((e) => e.opened === before && e.text() !== next);
+        return stale.length ? await inEditors(stale) : true;
       } catch (e) {
         get().toast(tx("노트를 고치지 못했습니다: {0}", errorMessage(e)), "error");
         return false;
@@ -1448,7 +1485,14 @@ export const useApp = create<AppStore>((set, get) => {
       }
       backingUp = true;
       try {
-        await get().flushEditor();
+        // An edit that did not reach the disk would be missing from the backup: none is made, and the
+        // next one tries the save again. Also the last saves of editors and boards just closed.
+        const failures = canvasSaveFailures();
+        const [saved, closed] = await Promise.all([get().flushEditor(), closingSavesSettled()]);
+        await canvasSavesSettled();
+        if (saved === false || !closed || boardsFailed() || canvasSaveFailures() !== failures) {
+          throw new Error(tx("저장하지 못한 편집이 있습니다. 저장된 뒤 다시 백업하세요"));
+        }
         const r = await api.backupNow(tx("Notevine 백업 {0}", new Date().toLocaleString(dateLocale())));
         if (r.pulled) await get().refreshTree();
         if (!quiet || r.pulled) {

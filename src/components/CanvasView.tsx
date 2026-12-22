@@ -37,7 +37,7 @@ import {
   type Side,
 } from "../lib/canvas";
 
-import { queueCanvasSave, registerBoard } from "../lib/canvasSaves";
+import { canvasSavesSettled, queueCanvasSave, registerBoard } from "../lib/canvasSaves";
 import { keepBoard } from "../lib/keptBoards";
 import { tx } from "../i18n";
 const DRAG_TYPE = "application/x-notevine-path";
@@ -73,6 +73,10 @@ export function CanvasView({ path }: { path: string }) {
   const future = useRef<Canvas[]>([]);
   const dirty = useRef(false);
   const saveFailed = useRef(false);
+  /** The file's text this board was made from: a save must not replace any other (NFR-REL-02). */
+  const base = useRef<string | null>(null);
+  /** Counts the changes, so a read of the file knows one was made meanwhile. */
+  const changes = useRef(0);
   const timer = useRef<number | undefined>(undefined);
   /** Goes up each time this board stops being shown (closed, or another path shown here). */
   const generation = useRef(0);
@@ -96,7 +100,8 @@ export function CanvasView({ path }: { path: string }) {
     return queueCanvasSave(() => saveNow(root, gen, last));
   }
 
-  async function saveNow(root: string | null, gen: number, last: boolean) {
+  /** False: the board could not be written. */
+  async function saveNow(root: string | null, gen: number, last: boolean): Promise<void | boolean> {
     const b = boardRef.current;
     if (!dirty.current || !b) return;
     dirty.current = false;
@@ -127,20 +132,30 @@ export function CanvasView({ path }: { path: string }) {
       return;
     }
     try {
-      const saved = await api.saveCanvas(path, serializeCanvas(b));
-      if (saved.conflict) {
-        // The board was renamed or moved while this waited: its changes went to a copy beside
-        // the board's new path, never over it, so nothing is left to save here.
-        // A board still shown at the old path moves to the copy, or every later change
-        // would make another copy (NFR-REL-02).
+      const text = serializeCanvas(b);
+      const saved = await api.saveCanvas(path, text, base.current);
+      if (!saved.conflict) base.current = text;
+      else {
+        // The board was renamed or moved while this waited, or its file was changed by another
+        // program: its changes went to a copy beside it, never over it, so nothing is left to
+        // save here. A board still shown at the old path moves to the copy, or every later
+        // change would make another copy (NFR-REL-02).
         const { refreshTree, openCanvas } = useApp.getState();
         if (!stillShown(root, gen)) {
           // Another folder (or another showing of this board) is up now: its board of the
           // same name is not this one. Only say where the copy went.
-          toast(tx("캔버스 이름이나 위치가 그사이 바뀌었습니다. 내 변경은 \"{0}\" 폴더의 \"{1}\"로 따로 저장했습니다", root ?? "", saved.path), "error");
+          toast(
+            saved.moved
+              ? tx("캔버스 이름이나 위치가 그사이 바뀌었습니다. 내 변경은 \"{0}\" 폴더의 \"{1}\"로 따로 저장했습니다", root ?? "", saved.path)
+              : tx("캔버스 파일이 그사이 다른 곳에서 바뀌었습니다. 내 변경은 \"{0}\" 폴더의 \"{1}\"로 따로 저장했습니다", root ?? "", saved.path),
+            "error",
+          );
           return;
         }
-        toast(tx("캔버스 이름이나 위치가 그사이 바뀌었습니다. 내 변경은 \"{0}\"로 따로 저장했습니다", saved.path), "error", {
+        const message = saved.moved
+          ? tx("캔버스 이름이나 위치가 그사이 바뀌었습니다. 내 변경은 \"{0}\"로 따로 저장했습니다", saved.path)
+          : tx("캔버스 파일이 그사이 다른 곳에서 바뀌었습니다. 내 변경은 \"{0}\"로 따로 저장했습니다", saved.path);
+        toast(message, "error", {
           label: tx("열기"),
           run: () => {
             if ((useApp.getState().vault?.root ?? null) === root) openCanvas(saved.path);
@@ -158,6 +173,7 @@ export function CanvasView({ path }: { path: string }) {
         saveFailed.current = true;
       }
       toast(tx("캔버스를 저장하지 못했습니다: {0}", errorMessage(e)), "error");
+      return false;
     }
   }
 
@@ -180,11 +196,13 @@ export function CanvasView({ path }: { path: string }) {
   useEffect(() => {
     let live = true;
     home.current = useApp.getState().vault?.root ?? null;
-    api
-      .readNote(path)
+    // After the last save of this board shown before, or the text from before it would be read.
+    canvasSavesSettled()
+      .then(() => (live ? api.readNote(path) : null))
       .then((text) => {
-        if (!live) return;
+        if (!live || text === null) return;
         const b = parseCanvas(text);
+        base.current = text;
         setBoard(b);
         const r = stage.current?.getBoundingClientRect();
         if (r) setView(fitView(bounds(b.nodes), r.width, r.height));
@@ -235,6 +253,7 @@ export function CanvasView({ path }: { path: string }) {
     boardRef.current = next;
     setBoard(next);
     dirty.current = true;
+    changes.current++;
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => void save(), 400);
   }
@@ -442,15 +461,22 @@ export function CanvasView({ path }: { path: string }) {
   }
 
   // A note renamed or moved rewrites this board on disk (its cards follow): take that in,
-  // unless there are changes here still to save.
+  // unless there are changes here still to save, or made while the file was read: those keep the
+  // text they were made from (`base`), so their save meets the change on disk.
   useEffect(() => {
     if (!savedSeq) return;
     let live = true;
-    api
-      .readNote(path)
+    let seen = 0;
+    canvasSavesSettled()
+      .then(() => {
+        seen = changes.current;
+        return live && !dirty.current ? api.readNote(path) : null;
+      })
       .then((text) => {
         const b = boardRef.current;
-        if (!live || dirty.current || !b || text === serializeCanvas(b)) return;
+        if (!live || text === null || changes.current !== seen || !b) return;
+        base.current = text;
+        if (text === serializeCanvas(b)) return;
         const next = parseCanvas(text);
         boardRef.current = next;
         setBoard(next);

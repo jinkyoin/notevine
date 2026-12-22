@@ -5,6 +5,8 @@
 let chain: Promise<void> = Promise.resolve();
 /** Board saves queued or running. */
 let queued = 0;
+/** Board saves that could not be written, since the app started. */
+let failures = 0;
 
 /** A board on screen, for a quit: closing the app must not lose its changes. */
 export interface ShownBoard {
@@ -31,10 +33,21 @@ export function boardsFailed(): boolean {
   return [...shown].some((b) => b.failed());
 }
 
-/** Runs `save` after every board save already queued; the result is that save's. */
-export function queueCanvasSave(save: () => Promise<void>): Promise<void> {
+/**
+ * How many board saves have failed so far. A closed board tells nobody else (`boardsFailed` is about
+ * those on screen): a higher number after waiting for the saves means one of them did.
+ */
+export function canvasSaveFailures(): number {
+  return failures;
+}
+
+/** Runs `save` after every board save already queued. `save` gives false when it could not write the board. */
+export function queueCanvasSave(save: () => Promise<void | boolean>): Promise<void> {
   queued++;
-  const run = chain.then(save).finally(() => queued--);
+  const run = chain
+    .then(save)
+    .then((ok) => void (ok === false && failures++))
+    .finally(() => queued--);
   chain = run.catch(() => {});
   return run;
 }

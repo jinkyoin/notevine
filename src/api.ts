@@ -81,10 +81,12 @@ export interface SaveOutcome {
 
 /** Where a board save went (save_canvas). */
 export interface BoardSaved {
-  /** The board's own path, or a conflict copy beside its new path if it was renamed or moved while the save waited. */
+  /** The board's own path, or a conflict copy. */
   path: string;
-  /** The board was renamed or moved while the save waited: `path` is a copy beside it. */
+  /** `path` is a copy: the board was renamed or moved while the save waited, or its file changed since `base`. */
   conflict: boolean;
+  /** The conflict is a rename or move; the copy is beside the board's new path. */
+  moved?: boolean;
 }
 
 export interface VaultChanged {
@@ -650,7 +652,8 @@ export const api = {
   /** A new board; with `content`, holding it from the start (never left empty). */
   createCanvas: (dir: string, name?: string, content?: string) =>
     invoke<string>("create_canvas", { dir, name: name ?? null, content: content ?? null }),
-  saveCanvas: (path: string, content: string) => invoke<BoardSaved>("save_canvas", { path, content }),
+  /** `base`: the file's text the board was made from. A file holding anything else is left alone. */
+  saveCanvas: (path: string, content: string, base: string | null) => invoke<BoardSaved>("save_canvas", { path, content, base }),
   mcpStatus: () => invoke<McpStatus>("mcp_status"),
   setMcp: (g: McpGrant) => invoke<McpStatus>("set_mcp", { enabled: g.enabled, write: g.write, excluded: g.excluded }),
   deviceTrust: () => invoke<DeviceTrust>("device_trust"),

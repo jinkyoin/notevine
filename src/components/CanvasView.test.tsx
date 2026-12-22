@@ -184,3 +184,81 @@ describe("canvas late save", () => {
     expect(flushed).toBe(true);
   });
 });
+
+describe("a board changed by another program", () => {
+  const READ = '{"nodes":[],"edges":[]}';
+  const OUTSIDE = '{"nodes":[{"id":"밖","type":"text","text":"밖","x":0,"y":0,"width":100,"height":50}],"edges":[]}';
+  /** A note was saved somewhere: the board on screen reads its file again. */
+  const noteSaved = async () => {
+    mocks.state.savedSeq = (mocks.state.savedSeq as number) + 1;
+    await showBoard("보드.canvas");
+  };
+  const flush = () => act(async () => void (await mocks.flush!()));
+
+  beforeEach(() => void mocks.saveCanvas.mockImplementation(async (path: string) => ({ conflict: false, moved: false, path })));
+
+  it("sends the text the board was made from, then the text last saved", async () => {
+    await showBoard("보드.canvas");
+    await change();
+    await flush();
+    await change();
+    await flush();
+    const [first, second] = mocks.saveCanvas.mock.calls;
+    expect(first[2]).toBe(READ);
+    expect(second[2]).toBe(first[1]);
+  });
+
+  it("does not take a file read again while there are changes for the text it was made from", async () => {
+    await showBoard("보드.canvas");
+    await change();
+    mocks.readNote.mockResolvedValue(OUTSIDE);
+    await noteSaved();
+    await flush();
+    expect(mocks.saveCanvas.mock.calls[0][2]).toBe(READ);
+    expect(mocks.saveCanvas.mock.calls[0][1]).not.toContain("밖");
+  });
+
+  it("takes in the file read again when there are none", async () => {
+    await showBoard("보드.canvas");
+    mocks.readNote.mockResolvedValue(OUTSIDE);
+    await noteSaved();
+    await change();
+    await flush();
+    expect(mocks.saveCanvas.mock.calls[0][2]).toBe(OUTSIDE);
+    expect(mocks.saveCanvas.mock.calls[0][1]).toContain("밖");
+  });
+
+  it("drops a read that a change and its save overtook", async () => {
+    await showBoard("보드.canvas");
+    let answer!: (text: string) => void;
+    mocks.readNote.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    await noteSaved();
+    await change();
+    await flush();
+    await act(async () => answer(READ));
+    await change();
+    await flush();
+    const [first, second] = mocks.saveCanvas.mock.calls;
+    expect(second[2]).toBe(first[1]);
+    expect(JSON.parse(second[1]).nodes).toHaveLength(2);
+  });
+
+  it("says the file changed, not that it was renamed, and shows the copy", async () => {
+    await showBoard("보드.canvas");
+    await change();
+    mocks.saveCanvas.mockResolvedValueOnce({ conflict: true, moved: false, path: "보드 (충돌).canvas" });
+    await flush();
+    const message = mocks.toast.mock.calls[0][0] as string;
+    expect(message).toContain("캔버스 파일이 그사이 다른 곳에서 바뀌었습니다");
+    expect(message).toContain("보드 (충돌).canvas");
+    expect(mocks.openCanvas).toHaveBeenCalledWith("보드 (충돌).canvas");
+  });
+
+  it("still says so for a renamed board", async () => {
+    await showBoard("보드.canvas");
+    await change();
+    mocks.saveCanvas.mockResolvedValueOnce({ conflict: true, moved: true, path: "계획 (충돌).canvas" });
+    await flush();
+    expect(mocks.toast.mock.calls[0][0]).toContain("캔버스 이름이나 위치가 그사이 바뀌었습니다");
+  });
+});

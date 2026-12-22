@@ -47,14 +47,14 @@ pub fn create_in(v: &Vault, dir_rel: &str, name: Option<&str>, content: Option<&
 
 /// Saves a board. Only `.canvas` files, and only valid JSON, so a bug in the page
 /// can never write over a note or leave a board the next open can't read.
-/// Returns where it went: a board renamed while the save waited is followed, or kept
-/// beside as a conflict copy when it changed there since ([`Vault::save_board`]).
-pub fn save_in(v: &Vault, rel: &str, content: &str) -> AppResult<BoardSaved> {
+/// Returns where it went: the board itself, or a conflict copy when it was renamed, or
+/// changed by another program since the page took in `base` ([`Vault::save_board`]).
+pub fn save_in(v: &Vault, rel: &str, content: &str, base: Option<&str>) -> AppResult<BoardSaved> {
     if !is_canvas(rel) {
         return Err(AppError::InvalidName(rel.to_string()));
     }
     serde_json::from_str::<serde_json::Value>(content)?;
-    v.save_board(rel, content)
+    v.save_board(rel, content, base)
 }
 
 /// Points cards at `to` where they showed `from` (a note, or anything inside a moved
@@ -128,8 +128,13 @@ pub fn create_canvas(
 }
 
 #[tauri::command]
-pub fn save_canvas(state: State<AppState>, path: String, content: String) -> AppResult<BoardSaved> {
-    with_vault(&state, |v| save_in(v, &path, &content))
+pub fn save_canvas(
+    state: State<AppState>,
+    path: String,
+    content: String,
+    base: Option<String>,
+) -> AppResult<BoardSaved> {
+    with_vault(&state, |v| save_in(v, &path, &content, base.as_deref()))
 }
 
 #[cfg(test)]
@@ -146,11 +151,11 @@ mod tests {
         assert!(matches!(create_in(&v, "보드", Some("계획.canvas"), None), Err(AppError::AlreadyExists(_))));
         assert_eq!(v.read_note("보드/계획.canvas").unwrap(), EMPTY);
 
-        save_in(&v, "보드/계획.canvas", r#"{"nodes":[{"id":"a"}],"edges":[]}"#).unwrap();
+        save_in(&v, "보드/계획.canvas", r#"{"nodes":[{"id":"a"}],"edges":[]}"#, None).unwrap();
         assert!(v.read_note("보드/계획.canvas").unwrap().contains("\"a\""));
-        assert!(matches!(save_in(&v, "노트.md", "{}"), Err(AppError::InvalidName(_))));
-        assert!(matches!(save_in(&v, "보드/계획.canvas", "{깨짐"), Err(AppError::Json(_))));
-        assert!(save_in(&v, "../밖.canvas", "{}").is_err());
+        assert!(matches!(save_in(&v, "노트.md", "{}", None), Err(AppError::InvalidName(_))));
+        assert!(matches!(save_in(&v, "보드/계획.canvas", "{깨짐", None), Err(AppError::Json(_))));
+        assert!(save_in(&v, "../밖.canvas", "{}", None).is_err());
     }
 
     #[test]
@@ -279,8 +284,8 @@ mod tests {
                 r#"{{"nodes":[{{"id":"a","type":"file","file":"{f}","x":0,"y":0,"width":1,"height":1}}],"edges":[]}}"#
             )
         };
-        save_in(&v, "깊은/곳/보드.canvas", &card("새 노트.md")).unwrap();
-        save_in(&v, "프로젝트/보드.canvas", &card("새 노트.md")).unwrap();
+        save_in(&v, "깊은/곳/보드.canvas", &card("새 노트.md"), None).unwrap();
+        save_in(&v, "프로젝트/보드.canvas", &card("새 노트.md"), None).unwrap();
         fs::create_dir_all(dir.path().join(".숨김")).unwrap();
         fs::write(dir.path().join(".숨김/보드.canvas"), card("새 노트.md")).unwrap();
 
@@ -293,7 +298,7 @@ mod tests {
 
         // A board inside a renamed folder is found at its new place and still updated.
         v.create_note("프로젝트", Some("할 일"), "").unwrap();
-        save_in(&v, "프로젝트/보드.canvas", &card("프로젝트/할 일.md")).unwrap();
+        save_in(&v, "프로젝트/보드.canvas", &card("프로젝트/할 일.md"), None).unwrap();
         assert_eq!(v.rename("프로젝트", "2027 프로젝트", true).unwrap(), "2027 프로젝트");
         assert!(v.read_note("2027 프로젝트/보드.canvas").unwrap().contains("\"2027 프로젝트/할 일.md\""));
     }
@@ -307,8 +312,8 @@ mod tests {
         let board = r#"{"nodes":[{"id":"a","type":"file","file":"회의/1차.md","x":0,"y":0,"width":100,"height":50},
             {"id":"b","type":"file","file":"메모.md","x":0,"y":0,"width":100,"height":50},
             {"id":"c","type":"text","text":"회의/1차.md","x":0,"y":0,"width":100,"height":50}],"edges":[],"extra":1}"#;
-        save_in(&v, "보드.canvas", board).unwrap();
-        save_in(&v, "다른.canvas", r#"{"nodes":[],"edges":[]}"#).unwrap();
+        save_in(&v, "보드.canvas", board, None).unwrap();
+        save_in(&v, "다른.canvas", r#"{"nodes":[],"edges":[]}"#, None).unwrap();
 
         assert_eq!(v.rename("메모.md", "아이디어", true).unwrap(), "아이디어.md");
         assert_eq!(v.rename("회의", "회의록", true).unwrap(), "회의록");

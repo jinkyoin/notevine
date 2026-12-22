@@ -56,9 +56,14 @@ export function closingSaves(): boolean {
   return closing.size > 0;
 }
 
-/** Settles when no closed editor's save is on its way, also ones closed while it waited. */
-export async function closingSavesSettled(): Promise<void> {
-  while (closing.size) await Promise.all(closing);
+/**
+ * Settles when no closed editor's save is on its way, also ones closed while it waited.
+ * False: one of them could not be written.
+ */
+export async function closingSavesSettled(): Promise<boolean> {
+  let ok = true;
+  while (closing.size) ok = (await Promise.all(closing)).every(Boolean) && ok;
+  return ok;
 }
 
 export function createSaver(deps: SaverDeps): Saver {

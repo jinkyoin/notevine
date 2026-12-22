@@ -9,6 +9,8 @@ export interface LiveEditor {
   path: string;
   /** The split view's right pane. */
   side: boolean;
+  /** The note's text on disk as the editor opened it. */
+  opened?: string;
   /** The editor's text now; null while it has none (loading, closed). */
   text(): string | null;
   /** Puts `next` in for `before` as an edit of its own. False: the text is no longer `before`. */
@@ -28,4 +30,23 @@ export function registerLiveEditor(e: LiveEditor): () => void {
 /** The editors showing `path` of folder `root`, the main one first. */
 export function liveEditors(root: string, path: string): LiveEditor[] {
   return [...editors].filter((e) => e.root === root && e.path === path).sort((a, b) => Number(a.side) - Number(b.side));
+}
+
+/** Editors on screen still reading their note: not among the live ones yet, but about to be. */
+const opening = new Map<Promise<void>, { root: string; path: string }>();
+
+/** An editor starts reading its note; the returned function tells it is open, or never will be. */
+export function editorOpening(root: string, path: string): () => void {
+  let done!: () => void;
+  const p = new Promise<void>((resolve) => (done = resolve));
+  opening.set(p, { root, path });
+  return () => {
+    opening.delete(p);
+    done();
+  };
+}
+
+/** The editors now reading `path` of folder `root`, to wait for; empty when there are none. */
+export function openingEditors(root: string, path: string): Promise<void>[] {
+  return [...opening].filter(([, e]) => e.root === root && e.path === path).map(([p]) => p);
 }
