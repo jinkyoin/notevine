@@ -13,11 +13,15 @@ export function subFolder(folder: string, path: string, title: string): string {
   return sub === title || sub.endsWith("/" + title) ? sub.slice(0, -title.length).replace(/\/$/, "") : sub;
 }
 
+/** Rows drawn at first and by each [더 보기]: drawing thousands at once stops the window for seconds. */
+export const TABLE_STEP = 300;
+
 export function FolderTable({ folder, table }: { folder: string; table: Table }) {
   const [sort, setSort] = useState<{ col: string; desc: boolean }>({
     col: TITLE,
     desc: false,
   });
+  const [limit, setLimit] = useState(TABLE_STEP);
   const rows = useMemo(() => sortRows(table.rows, sort.col, sort.desc), [table, sort]);
   const cols = [TITLE, ...table.columns, MODIFIED];
   const label = (col: string) => (col === TITLE ? tx("제목") : col === MODIFIED ? tx("수정일") : col);
@@ -47,7 +51,7 @@ export function FolderTable({ folder, table }: { folder: string; table: Table })
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => {
+          {rows.slice(0, limit).map((r) => {
             const sub = subFolder(folder, r.path, r.title);
             return (
               <tr key={r.path} title={r.path} {...openProps((o) => openNote(r.path, undefined, undefined, o))}>
@@ -62,6 +66,11 @@ export function FolderTable({ folder, table }: { folder: string; table: Table })
           })}
         </tbody>
       </table>
+      {rows.length > limit && (
+        <button className="btn ghost small show-more" onClick={() => setLimit(limit + TABLE_STEP)}>
+          {tx("더 보기 ({0}개 남음)", rows.length - limit)}
+        </button>
+      )}
     </div>
   );
 }

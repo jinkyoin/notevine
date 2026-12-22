@@ -19,6 +19,9 @@ export function cell(row: TableRow, col: string): string {
   return row.props[col] ?? "";
 }
 
+/** One collator for all comparisons: localeCompare with options makes a new one each time (0.5 s for 3,000 notes). */
+const byText = new Intl.Collator("ko", { numeric: true });
+
 /** Sorts by a column; empty cells go last either way. Numbers inside text compare as numbers. */
 export function sortRows(rows: TableRow[], col: string, desc: boolean): TableRow[] {
   return [...rows].sort((a, b) => {
@@ -26,7 +29,7 @@ export function sortRows(rows: TableRow[], col: string, desc: boolean): TableRow
     const x = cell(a, col);
     const y = cell(b, col);
     if (!x || !y) return x ? -1 : y ? 1 : 0;
-    const c = x.localeCompare(y, "ko", { numeric: true });
+    const c = byText.compare(x, y);
     return desc ? -c : c;
   });
 }

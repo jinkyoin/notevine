@@ -7,6 +7,7 @@ import { useLock, whenUnlocked } from "../lock/lockStore";
 import { dispatchKey, setKeyOverrides } from "../commands";
 import { VaultRail } from "./VaultRail";
 import { BackupButton } from "./BackupButton";
+import { WebMenu } from "./WebMenu";
 import { Icon } from "./Icon";
 import { api, errorMessage } from "../api";
 import { Explorer } from "./Explorer";
@@ -265,6 +266,7 @@ export function MainLayout() {
         <button className="btn ghost small" onClick={() => setModal("quickMemo")} title={tx("Ctrl+Shift+N · 다른 프로그램을 쓰는 중에는 Ctrl+Alt+N")}>
           {tx("빠른 메모")}
         </button>
+        <WebMenu />
         <button className="icon-btn" title={tx("명령 팔레트 (Ctrl+P)")} aria-label={tx("명령 팔레트")} onClick={() => setModal("palette")}>
           <Icon name="command" />
         </button>

@@ -505,7 +505,8 @@ pub fn property_keys(state: State<AppState>) -> AppResult<Vec<String>> {
 }
 
 /// Notes of a folder with their properties, for the table view (FR-PRP-05).
-#[tauri::command]
+/// Off the main thread: the whole note folder can be thousands of notes.
+#[tauri::command(async)]
 pub fn folder_table(state: State<AppState>, folder: String) -> AppResult<crate::search::FolderTable> {
     with_vault(&state, |v| crate::search::folder_table(v.index(), &folder))
 }

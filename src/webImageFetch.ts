@@ -45,7 +45,7 @@ export async function fetchAllWebImages(): Promise<void> {
   if (!target) return;
   const images = findWebImages(target.text());
   if (!images.length) {
-    toast(tx("이 노트에는 웹 주소로 넣은 그림이 없습니다"));
+    toast(tx("이 노트에는 웹 주소로 넣은 그림이 없습니다. 그림 주소를 노트에 붙여 넣으면 첨부로 받을 수 있습니다"));
     return;
   }
   await fetchWebImages(images, target);

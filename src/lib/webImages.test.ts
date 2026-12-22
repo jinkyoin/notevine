@@ -66,6 +66,14 @@ describe("finding web pictures", () => {
     );
   });
 
+  it("finds a picture whose description has brackets (news captions)", () => {
+    const text = "![현수막.[사진｜포토]](https://a.com/1.jpg?type=w860)\n\n![[그래픽 | 신문, 사진｜포토]](https://a.com/2.jpg) ![[첨부/a.png]] ![](https://a.com/3.jpg)";
+    const found = findWebImages(text);
+    expect(found.map((f) => f.url)).toEqual(["https://a.com/1.jpg?type=w860", "https://a.com/2.jpg", "https://a.com/3.jpg"]);
+    const r = replaceSaved(text, found, new Map(found.map((f, i) => [f.url, `첨부/${i + 1}.jpg`])));
+    expect(r.text).toBe("![[첨부/1.jpg|현수막. 사진｜포토]]\n\n![[첨부/2.jpg|그래픽   신문, 사진｜포토]] ![[첨부/a.png]] ![[첨부/3.jpg]]");
+  });
+
   it("a picture that has since landed in code is not replaced there", () => {
     const token = "![](https://example.invalid/a.png)";
     const before = `글 ${token}`;

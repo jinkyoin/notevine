@@ -1,9 +1,12 @@
-// 노트 폴더 막대 (FR-VLT-07): 창 왼쪽 끝에 열어 둔 노트 폴더를 첫 글자 단추로 둔다.
+// 노트 폴더 막대 (FR-VLT-07): 창 왼쪽 끝에 열어 둔 노트 폴더를 앞 두 글자 단추로 둔다.
+// 그 위에는 노트 폴더 전체를 표·보드·캘린더·그래프로 보는 단추를 고정한다 (FR-UI-08).
 // 누르면 그 폴더로 바꾸고, 오른쪽 클릭으로 순서 바꾸기·탐색기에서 열기·닫기.
 import { useEffect, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { useApp } from "../store";
-import { railLetter, samePath } from "../lib/rail";
+import { useApp, type FolderMode } from "../store";
+import { railLabel, samePath } from "../lib/rail";
+import { MODE_LABEL } from "./FolderView";
+import { Icon } from "./Icon";
 import { PopupMenu } from "./PopupMenu";
 import { tx } from "../i18n";
 
@@ -12,6 +15,31 @@ interface Menu {
   y: number;
   path: string;
   temp: boolean;
+}
+
+/** Shows the whole note folder as a table, board, calendar or graph. */
+function ViewButtons() {
+  const whole = useApp((s) => s.tableView === "" && !s.pdfView && !s.canvasView);
+  const mode = useApp((s) => s.folderMode);
+  const busy = useApp((s) => !!s.switching || s.switchLocked);
+  return (
+    <div className="rail-views" role="group" aria-label={tx("노트 폴더 전체 보기")}>
+      {(Object.keys(MODE_LABEL) as FolderMode[]).map((m) => (
+        <button
+          key={m}
+          className="rail-view"
+          aria-pressed={whole && mode === m}
+          disabled={busy}
+          title={tx("노트 폴더 전체를 {0} 보기로 열기", MODE_LABEL[m])}
+          // From the whole folder's own view this changes that tab; a subfolder's tab stays.
+          onClick={() => !(whole && mode === m) && useApp.getState().setTableView("", m, { replace: whole })}
+        >
+          <Icon name={m} />
+          <span>{MODE_LABEL[m]}</span>
+        </button>
+      ))}
+    </div>
+  );
 }
 
 export function VaultRail() {
@@ -50,7 +78,7 @@ export function VaultRail() {
         setMenu({ x: e.clientX, y: e.clientY, path, temp: i === null });
       }}
     >
-      {railLetter(name)}
+      {railLabel(name)}
     </button>
   );
 
@@ -74,6 +102,7 @@ export function VaultRail() {
 
   return (
     <nav className="rail" aria-label={tx("노트 폴더 막대")}>
+      <ViewButtons />
       <div className="rail-list">
         {rail.map((e, i) => button(e.path, e.name, i))}
         {temp && button(temp.root, temp.name, null)}

@@ -306,6 +306,47 @@ button {
   overflow-x: hidden;
   scrollbar-width: none;
 }
+/* Stays put above the folders, which scroll on their own */
+.rail-views {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin: 0 8px;
+  padding: 6px 0 8px;
+  border-bottom: 1px solid var(--border);
+}
+.rail-view {
+  width: 46px;
+  height: 40px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.2;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+.rail-view:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.rail-view[aria-pressed="true"] {
+  background: var(--bg-active);
+  color: var(--accent);
+  font-weight: 600;
+}
+.rail-view:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 .rail-btn {
   position: relative;
   flex-shrink: 0;
@@ -316,7 +357,8 @@ button {
   background: var(--bg);
   color: var(--accent);
   font: inherit;
-  font-size: 14px;
+  font-size: 12px;
+  white-space: nowrap;
   font-weight: 600;
   cursor: pointer;
   display: grid;
@@ -724,6 +766,10 @@ button {
   min-height: 0;
   overflow: auto;
   padding: 0 24px 24px;
+}
+.folder-table .show-more {
+  display: block;
+  margin: 8px auto 0;
 }
 .folder-table table {
   border-collapse: collapse;
@@ -3880,6 +3926,59 @@ body {
 input[type="checkbox"],
 input[type="radio"] {
   accent-color: var(--accent);
+}
+
+/* 상단바의 웹에서 가져오기 메뉴 */
+.web-menu {
+  position: relative;
+  flex: none;
+}
+.web-menu > .icon-btn {
+  width: auto;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.web-menu > .icon-btn[aria-expanded="true"] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.web-menu .caret {
+  width: 11px;
+  height: 11px;
+}
+.web-menu .menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  width: 300px;
+}
+.web-menu .menu button {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.web-menu .menu button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.web-menu .menu button:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+.web-menu .menu small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 /* 상단바, 탭 */

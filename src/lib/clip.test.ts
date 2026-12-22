@@ -127,6 +127,55 @@ describe("clipFetched", () => {
     expect(clip?.markdown).not.toContain("w80_blur");
   });
 
+  it("keeps a lazy picture the page hides until its script shows it, but nothing else hidden", async () => {
+    const text = "충분히 긴 문장을 여러 번 적어 본문으로 읽히게 한다. ".repeat(20);
+    const clip = await clipFetched(
+      page(`<html><head><title>기사</title></head><body><article>
+        <span><img data-src="/photo.jpg?type=w860" alt="현장 사진" style="display: none;"><em>사진 설명</em></span>
+        <img data-src="/second.jpg" style="visibility: hidden" hidden>
+        <p>${text}</p>
+        <img src="/pixel.gif" style="display:none">
+        <div style="display:none"><img data-src="/ad.jpg" style="display:none">숨은 광고</div>
+        <p>${text}</p>
+      </article></body></html>`),
+      vi.fn(),
+    );
+    expect(clip?.markdown).toContain("![현장 사진](https://blog.example.com/photo.jpg?type=w860)");
+    expect(clip?.markdown).toContain("https://blog.example.com/second.jpg");
+    expect(clip?.markdown).not.toMatch(/pixel\.gif|ad\.jpg|숨은 광고/);
+  });
+
+  it("resolves relative addresses where the app's CSP (base-uri 'self') blocks a <base>", async () => {
+    const blocked = vi.spyOn(HTMLBaseElement.prototype, "href", "set").mockImplementation(() => {});
+    try {
+      const text = "충분히 긴 문장을 여러 번 적어 본문으로 읽히게 한다. ".repeat(20);
+      const clip = await clipFetched(
+        page(`<html><head><title>글</title></head><body><article><p>${text}<a href="/docs">문서</a></p>
+          <img src="/_next/image?url=https%3A%2F%2Fcdn.example%2Fa.png&w=1100&q=80" alt="썸네일">
+          <img data-original="../b.jpg" class="lazy"></article></body></html>`),
+        vi.fn(),
+      );
+      expect(clip?.markdown).toContain("![썸네일](https://blog.example.com/_next/image?url=https%3A%2F%2Fcdn.example%2Fa.png&w=1100&q=80)");
+      expect(clip?.markdown).toContain("https://blog.example.com/b.jpg");
+      expect(clip?.markdown).toContain("[문서](https://blog.example.com/docs)");
+    } finally {
+      blocked.mockRestore();
+    }
+  });
+
+  it("saves a picture whose description has brackets", async () => {
+    const text = "충분히 긴 문장을 여러 번 적어 본문으로 읽히게 한다. ".repeat(20);
+    const clip = await clipFetched(
+      page(`<html><head><title>기사</title></head><body><article><p>${text}</p>
+        <img src="/1.jpg?type=w860" alt="현수막.[사진｜포토]"><img src="/2.jpg" alt="[그래픽 | 신문"></article></body></html>`),
+      vi.fn(),
+    );
+    const r = await saveClipImages(clip!.markdown, async (u) => `첨부/${new URL(u).pathname.slice(1)}`);
+    expect(r).toMatchObject({ saved: 2, failed: 0 });
+    expect(r.markdown).toContain("![[첨부/1.jpg|현수막.(사진｜포토)]]");
+    expect(r.markdown).toContain("![[첨부/2.jpg|(그래픽   신문]]");
+  });
+
   it("does not fetch when the page already has an article", async () => {
     const fetchPage = vi.fn();
     expect(await clipFetched(page(ARTICLE), fetchPage)).not.toBeNull();

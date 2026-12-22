@@ -17,8 +17,11 @@ export interface WebImage {
 /** Pictures that can be taken (SVG never is: see web_image.rs), for paste and drop. */
 const PICTURE_EXT = /\.(png|jpe?g|gif|webp|avif)$/i;
 
-/** The text of a Markdown image node that points at the web: plain or `<…>`, optional title. */
-const WEB_IMAGE_TOKEN = /^!\[([^\]\n]*)\]\((?:<(https?:\/\/[^>\n]+)>|(https?:\/\/[^\s)]+))(?:\s+"[^"\n]*")?\)$/i;
+/**
+ * The text of a Markdown image node that points at the web: plain or `<…>`, optional title.
+ * The description may hold brackets (`![현장.[사진｜포토]](…)`), but not another picture or link.
+ */
+const WEB_IMAGE_TOKEN = /^!\[((?:(?!\]\()[^\n])*)\]\((?:<(https?:\/\/[^>\n]+)>|(https?:\/\/[^\s)]+))(?:\s+"[^"\n]*")?\)$/i;
 
 /**
  * The same Markdown parser as the editor's (GFM, Korean dates): a picture counts only when

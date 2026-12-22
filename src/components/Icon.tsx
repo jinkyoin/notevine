@@ -9,6 +9,11 @@ const PATHS = {
   settings: "M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4",
   plus: "M12 5v14M5 12h14",
   lock: "M7 11V7a5 5 0 0 1 10 0v4M5 11h14v10H5z",
+  table: "M3 5h18v14H3zM3 10h18M9 10v9",
+  board: "M3 4h5v16H3zM10 4h5v10h-5zM17 4h4v13h-4z",
+  calendar: "M3 6h18v15H3zM3 11h18M8 3v5M16 3v5",
+  graph: "M4 6a2 2 0 1 0 4 0a2 2 0 1 0-4 0M16 8a2 2 0 1 0 4 0a2 2 0 1 0-4 0M9 18a2 2 0 1 0 4 0a2 2 0 1 0-4 0M8 6.4l8 1.2M7 8l3 8M17 10l-5 6.3",
+  web: "M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18",
   search: "M3 11a8 8 0 1 0 16 0a8 8 0 1 0-16 0M21 21l-4.3-4.3",
 } as const;
 

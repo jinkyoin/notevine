@@ -9,12 +9,16 @@ import { subFolder } from "./FolderTable";
 import { tx } from "../i18n";
 const DRAG = "application/x-notevine-card";
 
+/** Cards drawn in a column at first and by each [더 보기]. */
+export const BOARD_STEP = 100;
+
 export function FolderBoard({ table }: { table: Table }) {
   const folder = useApp((s) => s.tableView) ?? "";
   const statuses = useApp((s) => s.config.idea_statuses);
   const openPath = useApp((s) => s.openPath);
   const keys = groupKeys(table);
   const [picked, setPicked] = useState<string | null>(null);
+  const [limits, setLimits] = useState<Record<string, number>>({});
   const [hover, setHover] = useState<string | null>(null);
   const key = picked && keys.includes(picked) ? picked : keys.includes("status") ? "status" : (keys[0] ?? "status");
   const cols = boardColumns(table.rows, key, key === "status" ? statuses : []);
@@ -59,7 +63,7 @@ export function FolderBoard({ table }: { table: Table }) {
               {c.value === NONE ? tx("{0} 없음", key) : c.value} <span className="count">{c.rows.length}</span>
             </h4>
             <ul>
-              {c.rows.map((r) => {
+              {c.rows.slice(0, limits[c.value] ?? BOARD_STEP).map((r) => {
                 const sub = subFolder(folder, r.path, r.title);
                 return (
                   <li
@@ -79,6 +83,16 @@ export function FolderBoard({ table }: { table: Table }) {
                   </li>
                 );
               })}
+              {c.rows.length > (limits[c.value] ?? BOARD_STEP) && (
+                <li>
+                  <button
+                    className="btn ghost small show-more"
+                    onClick={() => setLimits((l) => ({ ...l, [c.value]: (l[c.value] ?? BOARD_STEP) + BOARD_STEP }))}
+                  >
+                    {tx("더 보기 ({0}개 남음)", c.rows.length - (limits[c.value] ?? BOARD_STEP))}
+                  </button>
+                </li>
+              )}
             </ul>
           </section>
         ))}

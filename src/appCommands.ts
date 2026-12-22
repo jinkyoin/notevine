@@ -46,7 +46,7 @@ export function registerAppCommands(): () => void {
       id: "note.fetchWebImages",
       title: tx("노트의 웹 그림 모두 첨부로 받기"),
       keywords: tx("웹 그림 이미지 사진 첨부 받기 내려받기 다운로드 링크 image download"),
-      when: () => hasNote() && noModal() && !!st().editorApi,
+      when: () => !!noteOnScreen() && noModal(),
       run: () => void fetchAllWebImages(),
     },
     { id: "note.quickOpen", title: tx("빠른 열기"), keys: "Ctrl+O", when: noModal, run: () => st().setQuickOpen(true) },

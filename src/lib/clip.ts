@@ -73,16 +73,32 @@ turndown.addRule("table", {
 /** The article in `html` (fetched from `url`) as a note body; null when there is no readable text. */
 export function clipPage(html: string, url: string): Clip | null {
   const doc = new DOMParser().parseFromString(html, "text/html");
-  // Relative links and images resolve against the page's own address.
-  const base = doc.createElement("base");
-  base.href = url;
-  doc.head.prepend(base);
-  for (const a of doc.querySelectorAll<HTMLAnchorElement>("a[href]")) a.setAttribute("href", a.href);
+  // Relative links and images resolve against the page's own address. Not with a <base>: the
+  // app's CSP (base-uri 'self') blocks it, and they would point at the app (tauri.localhost).
+  const absolute = (address: string) => {
+    try {
+      return new URL(address, url).href;
+    } catch {
+      return address;
+    }
+  };
+  // Readability resolves what it finds itself (other lazy picture attributes) against this.
+  Object.defineProperty(doc, "baseURI", { value: url });
+  for (const a of doc.querySelectorAll("a[href]")) a.setAttribute("href", absolute(a.getAttribute("href")!));
   for (const img of doc.querySelectorAll<HTMLImageElement>("img")) {
     // A lazy image's src is only a placeholder until the page's script swaps it, which never runs here.
     const lazy = img.getAttribute("data-lazy-src") ?? img.getAttribute("data-src");
-    if (lazy) img.setAttribute("src", lazy);
-    if (img.hasAttribute("src")) img.setAttribute("src", img.src);
+    if (lazy) {
+      img.setAttribute("src", lazy);
+      // Some pages (Naver News) also hide it until that script runs; Readability drops what is hidden.
+      img.style.removeProperty("display");
+      img.style.removeProperty("visibility");
+      img.removeAttribute("hidden");
+    }
+    const src = img.getAttribute("src");
+    if (src) img.setAttribute("src", absolute(src));
+    // Brackets in a description (news captions: "현장.[사진｜포토]") would end `![…]` early.
+    if (img.alt) img.alt = img.alt.replace(/\[/g, "(").replace(/\]/g, ")");
   }
   // Naver Blog: only the post, not the blog's notice list, profile and menus around it.
   const post = doc.querySelector(".se-main-container, #postViewArea");

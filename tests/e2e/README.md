@@ -40,9 +40,10 @@ node tests/e2e/ai-login.cjs    # 로그아웃·미설치일 때 로그인 버튼
 | 탭·창 | `tabs`, `split`, `sidebar-resize`, `menu-edge`, `tray`, `global-memo` |
 | 파일 트리·폴더 | `tree-drop`, `tree-link-drop`, `open-external`, `folder-colors`, `folder-table`, `folder-views` |
 | 기록 관리 | `preset-para`, `para-actions`, `para-guides`, `search-review-blocks` |
-| 첨부·설정 | `pdf-clip`, `pdf-nav`, `settings-extras`, `manual` |
+| 첨부·설정 | `pdf-clip`, `pdf-nav`, `settings-extras`, `manual`, `web-clip-images` (페이지 주소를 주면 실제로 접속해 그림이 첨부로 받아지고 화면에 그려지는지 본다) |
 | AI | `ai-api` |
 | 노트 폴더 막대 | `vault-rail` (폴더 바꾸기·되돌아오기·닫기·순서. 개발 앱의 막대 목록은 잠시 비웠다가 끝나면 되돌린다) |
+| 막대 이름·보기 단추, 웹에서 가져오기 | `rail-views-web` (노트 3,000개 전체 표·보드 시간 포함, 네트워크 접속 없음) |
 | 탐색기에서 열기 | `open-file` (릴리스 exe를 띄움. 실행 중인 Notevine을 먼저 닫는다. 막대 밖 폴더는 잠깐 연 폴더로 열리는지도 본다) |
 
 ## 성능 측정 (NFR-PRF-01~05)
