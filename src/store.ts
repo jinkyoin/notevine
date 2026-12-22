@@ -81,7 +81,7 @@ export interface EditorApi {
   focus(): void;
 }
 
-export type Modal = "palette" | "quickMemo" | "template" | "settings" | "deleted" | "mdHelp" | "manual" | "clip" | "insertTemplate" | null;
+export type Modal = "palette" | "quickMemo" | "template" | "settings" | "deleted" | "mdHelp" | "manual" | "clip" | "insertTemplate" | "linkCandidates" | null;
 export type SidebarTab = "files" | "search" | "tasks" | "ideas";
 /** How a folder is shown in place of the editor: properties table, status board, calendar or link graph. */
 export type FolderMode = "table" | "board" | "calendar" | "graph";

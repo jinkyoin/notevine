@@ -1218,7 +1218,7 @@ function PluginSettings() {
     const perms = info.permissions.length ? info.permissions.map((p) => `· ${PERMISSION_LABEL[p]}`).join("\n") : tx("· 없음 (명령·패널·알림만)");
     const ok = await ask(
       tx("플러그인 켜기: {0}", info.name),
-      tx("이 플러그인이 쓰는 권한입니다.\n\n{0}\n\n플러그인은 노트 폴더 .app/plugins/{1}의 코드를 실행합니다. 만든 사람을 믿을 수 있을 때만 켜세요.", perms, id),
+      tx("이 플러그인이 쓰는 권한입니다.\n\n{0}\n\n이 노트 폴더에서만 켜집니다. 플러그인은 {1} 폴더의 코드를 실행합니다. 만든 사람을 믿을 수 있을 때만 켜세요.", perms, info.common ? `plugins/${id}` : `.app/plugins/${id}`),
       tx("켜기"),
     );
     if (ok) await apply(id, true);
@@ -1227,7 +1227,7 @@ function PluginSettings() {
   return (
     <>
       <p className="muted small">
-        {tx("플러그인은 명령·패널을 더하는 작은 프로그램입니다. 노트 폴더의")}{" "} <code>.app/plugins</code> {" "}{tx("안에 폴더째 넣고 여기서 켭니다. 플러그인은 앱과 떨어진 곳에서 돌고, 켤 때 허락한 일만 할 수 있습니다. 만드는 법은 사용자 매뉴얼(Shift+F1)의 '플러그인' 장을 보세요.")}
+        {tx("플러그인은 명령·패널을 더하는 작은 프로그램입니다. 플러그인 폴더에 한 번 넣으면 모든 노트 폴더에 나오고, 쓸지는 노트 폴더마다 여기서 정합니다. 플러그인은 앱과 떨어진 곳에서 돌고, 켤 때 허락한 일만 할 수 있습니다. 만드는 법은 사용자 매뉴얼(Shift+F1)의 '플러그인' 장을 보세요.")}
       </p>
       <div className="set-actions">
         <button
@@ -1245,7 +1245,7 @@ function PluginSettings() {
           className="btn small"
           onClick={async () => {
             try {
-              await api.createSamplePlugin();
+              await api.createSamplePlugins();
               usePlugins.getState().reload();
               toast(tx("예시 플러그인을 넣었습니다 · 아래에서 켜 보세요"));
             } catch (e) {
@@ -1268,6 +1268,7 @@ function PluginSettings() {
               <div>
                 {p.name} {p.version && <span className="muted small">v{p.version}</span>}
                 {p.author && <span className="muted small"> · {p.author}</span>}
+                {!p.common && <span className="muted small"> · {tx("이 노트 폴더에만 설치됨")}</span>}
               </div>
               {p.description && <div className="muted small">{p.description}</div>}
               <div className="muted small">

@@ -162,6 +162,7 @@ pub fn run() {
                 rail: rail::RailStore::new(&config_dir),
                 settings,
                 trust: trust::TrustStore::new(&config_dir),
+                plugins: config_dir.join("plugins"),
                 opening: Mutex::new(()),
             });
             if tray_on && let Err(e) = tray::apply_tray(app.handle(), true) {
@@ -248,7 +249,7 @@ pub fn run() {
             plugins::list_plugins,
             plugins::plugin_source,
             plugins::plugins_folder,
-            plugins::create_sample_plugin,
+            plugins::create_sample_plugins,
             workspace::apply_preset,
             workspace::list_templates,
             workspace::create_from_template,

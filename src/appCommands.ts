@@ -125,6 +125,13 @@ export function registerAppCommands(): () => void {
       run: () => st().setModal("clip"),
     },
     {
+      id: "links.candidates",
+      title: tx("연결 후보 모아 보기"),
+      keywords: tx("링크 안 된 언급 연결 후보 백링크 그래프 고립 노트 link mentions"),
+      when: noModal,
+      run: () => st().setModal("linkCandidates"),
+    },
+    {
       id: "help.manual",
       title: tx("사용자 매뉴얼"),
       keywords: tx("도움말 사용법 설명서 안내 help manual"),

@@ -1,0 +1,76 @@
+// '폴더 목차' 플러그인(plugins/folder-toc, FR-EXT-02)을 가짜 notevine으로 돌린다: 링크 표기, 표시 밖의 글 보존.
+import { describe, expect, it } from "vitest";
+import code from "../../plugins/folder-toc/main.js?raw";
+
+function run(files: Record<string, string>, active: string | null = null) {
+  const commands: Record<string, () => Promise<void>> = {};
+  const toasts: string[] = [];
+  let html = "";
+  let act: (a: string, arg: string, v: Record<string, unknown>) => Promise<void> = async () => {};
+  const notevine = {
+    notes: {
+      list: async () => Object.keys(files).map((path) => ({ path, title: path })),
+      read: async (p: string) => files[p],
+      active: async () => active,
+      write: async (p: string, t: string) => void (files[p] = t),
+      create: async (f: string, n: string, t: string) => ((files[`${f ? f + "/" : ""}${n}.md`] = t), n),
+    },
+    panel: { show: async () => {}, set: async (h: string) => void (html = h), onAction: (f: typeof act) => void (act = f) },
+    ui: { toast: async (t: string) => void toasts.push(t) },
+    on: () => {},
+    commands: { add: (c: { id: string; run: () => Promise<void> }) => void (commands[c.id] = c.run) },
+  };
+  new Function("notevine", code)(notevine);
+  return { commands, toasts, html: () => html, act: (a: string, folder?: string) => act(a, "", { folder }) };
+}
+
+describe("folder-toc plugin", () => {
+  it("links notes by path, notes in subfolders under the folder's name", async () => {
+    const files = { "일/나.md": "", "일/가.md": "", "일/_안내.md": "", "일/하위/v1.2.md": "", "일/하위/a [1]#b.md": "", "다른/가.md": "" };
+    await run(files).act("make", "일");
+    const text = (files as Record<string, string>)["일/일 목차.md"];
+    expect(text.split("\n").filter((l) => l.trim().startsWith("- "))).toEqual([
+      "- [[일/가|가]]",
+      "- [[일/나|나]]",
+      "- **하위**",
+      "  - [a (1)#b](%ED%95%98%EC%9C%84/a%20%5B1%5D%23b.md)",
+      "  - [[일/하위/v1.2.md|v1.2]]",
+    ]);
+  });
+
+  it("rewrites only what is between the marks, and is quiet when nothing changed", async () => {
+    const files: Record<string, string> = { "일/가.md": "", "일/$&.md": "" };
+    const p = run(files, "일/가.md");
+    await p.commands.make();
+    files["일/일 목차.md"] = files["일/일 목차.md"].replace("# 일 목차\n", "# 일 목차\n\n내가 쓴 글\n") + "\n끝에 쓴 글\n";
+    files["일/새 노트.md"] = "";
+    await p.commands.make();
+    const text = files["일/일 목차.md"];
+    expect(text).toContain("내가 쓴 글");
+    expect(text.endsWith("\n끝에 쓴 글\n")).toBe(true);
+    expect(text).toContain("[[일/새 노트|새 노트]]");
+    expect(text).toContain("[[일/$&|$&]]");
+    expect(text.match(/목차 시작/g)).toHaveLength(1);
+    await p.commands.make();
+    expect(p.toasts[p.toasts.length - 1]).toContain("이미 최신");
+    expect(files["일/일 목차.md"]).toBe(text);
+  });
+
+  it("adds the list below a note of that name the user wrote; refresh all leaves it alone", async () => {
+    const files: Record<string, string> = { "일/가.md": "", "일/일 목차.md": "내 목차" };
+    const p = run(files);
+    await p.act("all");
+    expect(files["일/일 목차.md"]).toBe("내 목차");
+    await p.act("make", "일");
+    expect(files["일/일 목차.md"]).toMatch(/^내 목차\n\n<!-- 목차 시작/);
+  });
+
+  it("a folder above links to the new contents note instead of listing its notes", async () => {
+    const files: Record<string, string> = { "일/하위/가.md": "", "일/나.md": "" };
+    const p = run(files);
+    await p.act("make", "일");
+    await p.act("make", "일/하위");
+    expect(files["일/일 목차.md"]).toContain("- [[일/하위/하위 목차|하위 목차]]");
+    expect(files["일/일 목차.md"]).not.toContain("일/하위/가");
+  });
+});

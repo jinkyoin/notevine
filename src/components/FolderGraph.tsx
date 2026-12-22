@@ -1,6 +1,7 @@
 // 그래프 뷰 (FR-UI-05): 폴더 안 노트를 점으로, 노트 사이 링크를 선으로 그린다. 끌어서 이동, 휠로 확대, 누르면 노트가 열린다.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type LinkGraph } from "../api";
+import { runCommand } from "../commands";
 import { useApp } from "../store";
 import { degrees, fitView, initialLayout, stepLayout, type Point } from "../lib/graphLayout";
 
@@ -137,6 +138,9 @@ export function FolderGraph({ folder }: { folder: string }) {
           <input type="checkbox" checked={hideLonely} onChange={(e) => setHideLonely(e.target.checked)} /> {" "}{tx("링크 없는 노트 숨기기")}
         </label>
         <span className="spacer" />
+        <button className="btn ghost small" title={tx("노트 이름이 링크 없이 적힌 곳을 모아 링크로 바꿉니다")} onClick={() => runCommand("links.candidates")}>
+          {tx("연결 후보 모아 보기")}
+        </button>
         <button className="btn ghost small" onClick={fit}>
           {tx("화면에 맞추기")}
         </button>

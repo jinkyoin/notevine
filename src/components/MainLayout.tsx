@@ -50,6 +50,7 @@ const DeletedNotes = lazy(() => import("./DeletedNotes").then((m) => ({ default:
 const MarkdownHelp = lazy(() => import("./MarkdownHelp").then((m) => ({ default: m.MarkdownHelp })));
 const UserManual = lazy(() => import("./UserManual").then((m) => ({ default: m.UserManual })));
 const WebClip = lazy(() => import("./WebClip").then((m) => ({ default: m.WebClip })));
+const LinkCandidates = lazy(() => import("./LinkCandidates").then((m) => ({ default: m.LinkCandidates })));
 const VersionView = lazy(() => import("./VersionView").then((m) => ({ default: m.VersionView })));
 /** The vault's `.app/custom.css`, last in the page so it wins over the app's own styles. */
 function applyUserCss(text: string) {
@@ -400,6 +401,7 @@ export function MainLayout() {
           {modal === "mdHelp" && <MarkdownHelp />}
           {modal === "manual" && <UserManual />}
           {modal === "clip" && <WebClip />}
+          {modal === "linkCandidates" && <LinkCandidates />}
           {versionView && <VersionView />}
         </Suspense>
       </AreaBoundary>

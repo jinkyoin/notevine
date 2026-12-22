@@ -328,7 +328,7 @@ export interface BackupResult {
 
 export type PluginPermission = "read" | "write" | "network";
 
-/** A folder in `.app/plugins`; `error` says why it can't be used. */
+/** An installed plugin; `error` says why it can't be used. */
 export interface PluginInfo {
   id: string;
   name: string;
@@ -341,6 +341,8 @@ export interface PluginInfo {
   granted: PluginPermission[] | null;
   /** It was on, but its code or manifest changed since: needs turning on again. */
   changed: boolean;
+  /** Installed for every note folder, not only in this one's `.app/plugins`. */
+  common: boolean;
 }
 
 /** App lock (NFR-SEC-04). "broken": the settings file can't be read, so the app stays locked. */
@@ -675,10 +677,10 @@ export const api = {
   pluginSource: (id: string) => invoke<string>("plugin_source", { id }),
   /** Turns a plugin on, for its code as it is now, or off. */
   setPluginGrant: (id: string, on: boolean) => invoke<void>("set_plugin_grant", { id, on }),
-  /** `.app/plugins` as an absolute path (made if missing). */
+  /** The common plugin folder as an absolute path (made if missing). */
   pluginsFolder: () => invoke<string>("plugins_folder"),
-  /** Puts the sample plugin in `.app/plugins`; returns its id. */
-  createSamplePlugin: () => invoke<string>("create_sample_plugin"),
+  /** Puts the app's own plugins in the common folder. */
+  createSamplePlugins: () => invoke<void>("create_sample_plugins"),
   deleteEntry: (path: string) => invoke<void>("delete_entry", { path }),
   revealEntry: (path: string) => invoke<string>("reveal_entry", { path }),
 };

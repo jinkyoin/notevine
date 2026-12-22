@@ -25,6 +25,8 @@ pub struct AppState {
     pub rail: crate::rail::RailStore,
     pub settings: crate::tray::SettingsStore,
     pub trust: crate::trust::TrustStore,
+    /// Plugins installed for every note folder (FR-EXT-02).
+    pub plugins: std::path::PathBuf,
     /// Held for a whole `open_vault`, so two opens can't leave one folder's vault with
     /// another's watcher.
     pub opening: Mutex<()>,

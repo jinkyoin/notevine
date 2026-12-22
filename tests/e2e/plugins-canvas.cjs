@@ -114,7 +114,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   console.log("renamed:", await st(() => window.__notevine.getState().canvasView), fs.existsSync(path.join(VAULT, "계획.canvas")));
 
   // ---------- plugins ----------
-  await api("createSamplePlugin");
+  await api("createSamplePlugins");
   for (const id of ["hello-notevine", "probe", "nav", "netreader", "grower"]) await api("setPluginGrant", id, true);
   // A new version asks for more: what was granted no longer covers it.
   plugin("grower", ["read", "write", "network"], `notevine.panel.show("늘어남");`);

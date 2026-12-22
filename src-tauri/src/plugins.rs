@@ -1,10 +1,12 @@
-//! Plugins (FR-EXT-02): folders in `.app/plugins/<id>/` with a `manifest.json` and
-//! a `main.js`. This side only finds them and hands their code to the page, which
+//! Plugins (FR-EXT-02): folders `<id>/` with a `manifest.json` and a `main.js`, installed
+//! once for every note folder in the app's own folder (`plugins` in its config dir) and
+//! turned on per note folder. A note folder's `.app/plugins`, where they used to go, is
+//! still read; the same id in the common folder wins. This side only finds them and hands their code to the page, which
 //! runs each one in a sandboxed frame and checks every call against the
 //! permissions the user granted on this PC (`trust.rs`), for that plugin's exact code.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -19,6 +21,7 @@ use crate::vault::Vault;
 pub const PERMISSIONS: [&str; 3] = ["read", "write", "network"];
 const MAX_SOURCE: u64 = 2 * 1024 * 1024;
 const SAMPLE_ID: &str = "hello-notevine";
+const TOC_ID: &str = "folder-toc";
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -45,10 +48,19 @@ pub struct PluginInfo {
     pub granted: Option<Vec<String>>,
     /// It was turned on here, but its code or manifest changed since: on again to run.
     pub changed: bool,
+    /// Installed for every note folder, not only in this one's `.app/plugins`.
+    pub common: bool,
 }
 
-fn plugins_dir(v: &Vault) -> PathBuf {
+/// The note folder's own plugins, from before the common folder.
+fn vault_dir(v: &Vault) -> PathBuf {
     v.root().join(APP_DIR).join("plugins")
+}
+
+/// Where plugin `id` is: the common folder first.
+fn plugin_dir(common: &Path, v: &Vault, id: &str) -> PathBuf {
+    let shared = common.join(id);
+    if shared.is_dir() { shared } else { vault_dir(v).join(id) }
 }
 
 /// Plugin ids are folder names: lowercase letters, digits and dashes.
@@ -60,7 +72,7 @@ fn valid_id(id: &str) -> bool {
         && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
-fn read_plugin(dir: &std::path::Path, folder: &str) -> PluginInfo {
+fn read_plugin(dir: &Path, folder: &str) -> PluginInfo {
     let mut info = PluginInfo {
         id: folder.to_string(),
         name: folder.to_string(),
@@ -71,6 +83,7 @@ fn read_plugin(dir: &std::path::Path, folder: &str) -> PluginInfo {
         error: None,
         granted: None,
         changed: false,
+        common: false,
     };
     let manifest = match fs::read_to_string(dir.join("manifest.json")) {
         Ok(t) => t,
@@ -107,25 +120,32 @@ fn read_plugin(dir: &std::path::Path, folder: &str) -> PluginInfo {
     info
 }
 
-/// Every folder in `.app/plugins`, sorted by name; broken ones carry `error`.
-pub fn list_in(v: &Vault) -> AppResult<Vec<PluginInfo>> {
-    let dir = plugins_dir(v);
-    let entries = match fs::read_dir(&dir) {
+fn list_dir(dir: &Path, common: bool) -> AppResult<Vec<PluginInfo>> {
+    let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
-    let mut out: Vec<PluginInfo> = entries
+    Ok(entries
         .filter_map(Result::ok)
         .filter(|e| e.path().is_dir())
-        .map(|e| read_plugin(&e.path(), &e.file_name().to_string_lossy()))
-        .collect();
+        .map(|e| PluginInfo { common, ..read_plugin(&e.path(), &e.file_name().to_string_lossy()) })
+        .collect())
+}
+
+/// Every plugin folder, common and this note folder's own, by id; broken ones carry `error`.
+pub fn list_in(common: &Path, v: &Vault) -> AppResult<Vec<PluginInfo>> {
+    let mut out = list_dir(common, true)?;
+    let own = list_dir(&vault_dir(v), false)?;
+    // Windows folder names ignore case, as `plugin_dir` does.
+    let own: Vec<_> = own.into_iter().filter(|p| !out.iter().any(|c| c.id.eq_ignore_ascii_case(&p.id))).collect();
+    out.extend(own);
     out.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(out)
 }
 
 /// Identifies what the user allowed: the manifest (its permissions) and the code.
-fn code_hash(dir: &std::path::Path) -> AppResult<String> {
+fn code_hash(dir: &Path) -> AppResult<String> {
     let mut h = blake3::Hasher::new();
     let manifest = fs::read(dir.join("manifest.json"))?;
     h.update(&(manifest.len() as u64).to_le_bytes());
@@ -134,19 +154,19 @@ fn code_hash(dir: &std::path::Path) -> AppResult<String> {
     Ok(h.finalize().to_hex().to_string())
 }
 
-fn grant_matches(dir: &std::path::Path, grant: &PluginGrant) -> bool {
+fn grant_matches(dir: &Path, grant: &PluginGrant) -> bool {
     code_hash(dir).is_ok_and(|h| h == grant.hash)
 }
 
 /// The list with what this PC's user allowed.
-pub fn list_for(v: &Vault, trust: &VaultTrust) -> AppResult<Vec<PluginInfo>> {
-    let mut list = list_in(v)?;
+pub fn list_for(common: &Path, v: &Vault, trust: &VaultTrust) -> AppResult<Vec<PluginInfo>> {
+    let mut list = list_in(common, v)?;
     for p in &mut list {
         if p.error.is_some() {
             continue;
         }
         if let Some(g) = trust.plugins.get(&p.id) {
-            if grant_matches(&plugins_dir(v).join(&p.id), g) {
+            if grant_matches(&plugin_dir(common, v, &p.id), g) {
                 p.granted = Some(g.permissions.clone());
             } else {
                 p.changed = true;
@@ -157,11 +177,11 @@ pub fn list_for(v: &Vault, trust: &VaultTrust) -> AppResult<Vec<PluginInfo>> {
 }
 
 /// The grant for turning a plugin on: what its manifest asks for, for its code as it is now.
-pub fn grant_for(v: &Vault, id: &str) -> AppResult<PluginGrant> {
+pub fn grant_for(common: &Path, v: &Vault, id: &str) -> AppResult<PluginGrant> {
     if !valid_id(id) {
         return Err(AppError::InvalidName(id.to_string()));
     }
-    let dir = plugins_dir(v).join(id);
+    let dir = plugin_dir(common, v, id);
     let info = read_plugin(&dir, id);
     if let Some(e) = info.error {
         return Err(AppError::System(format!("플러그인 {id}: {e}")));
@@ -170,20 +190,20 @@ pub fn grant_for(v: &Vault, id: &str) -> AppResult<PluginGrant> {
 }
 
 /// The code of a plugin this PC's user turned on, and only as it was then.
-pub fn source_for(v: &Vault, id: &str, trust: &VaultTrust) -> AppResult<String> {
-    let allowed = valid_id(id) && trust.plugins.get(id).is_some_and(|g| grant_matches(&plugins_dir(v).join(id), g));
+pub fn source_for(common: &Path, v: &Vault, id: &str, trust: &VaultTrust) -> AppResult<String> {
+    let allowed = valid_id(id) && trust.plugins.get(id).is_some_and(|g| grant_matches(&plugin_dir(common, v, id), g));
     if !allowed {
         return Err(AppError::System(format!("플러그인 {id}: 이 PC에서 켠 적이 없거나 코드가 바뀌었습니다")));
     }
-    source_in(v, id)
+    source_in(common, v, id)
 }
 
 /// The code of a usable plugin.
-pub fn source_in(v: &Vault, id: &str) -> AppResult<String> {
+pub fn source_in(common: &Path, v: &Vault, id: &str) -> AppResult<String> {
     if !valid_id(id) {
         return Err(AppError::InvalidName(id.to_string()));
     }
-    let dir = plugins_dir(v).join(id);
+    let dir = plugin_dir(common, v, id);
     if let Some(e) = read_plugin(&dir, id).error {
         return Err(AppError::System(format!("플러그인 {id}: {e}")));
     }
@@ -193,6 +213,10 @@ pub fn source_in(v: &Vault, id: &str) -> AppResult<String> {
     }
     Ok(fs::read_to_string(main)?)
 }
+
+/// 폴더 목차, kept as files of its own in the repository's `plugins/`.
+const TOC_MANIFEST: &str = include_str!("../../plugins/folder-toc/manifest.json");
+const TOC_MAIN: &str = include_str!("../../plugins/folder-toc/main.js");
 
 const SAMPLE_MANIFEST: &str = r#"{
   "id": "hello-notevine",
@@ -231,29 +255,31 @@ notevine.commands.add({
 });
 "#;
 
-/// Puts the sample plugin in `.app/plugins/hello-notevine` (kept if it is there).
-pub fn create_sample_in(v: &Vault) -> AppResult<String> {
-    let dir = plugins_dir(v).join(SAMPLE_ID);
-    fs::create_dir_all(&dir)?;
-    for (name, text) in [("manifest.json", SAMPLE_MANIFEST), ("main.js", SAMPLE_MAIN)] {
-        let f = dir.join(name);
-        if !f.exists() {
-            fs::write(f, text)?;
+/// Puts the app's own plugins in the common folder (files already there are kept).
+pub fn create_samples_in(common: &Path) -> AppResult<()> {
+    for (id, manifest, main) in [(SAMPLE_ID, SAMPLE_MANIFEST, SAMPLE_MAIN), (TOC_ID, TOC_MANIFEST, TOC_MAIN)] {
+        let dir = common.join(id);
+        fs::create_dir_all(&dir)?;
+        for (name, text) in [("manifest.json", manifest), ("main.js", main)] {
+            let f = dir.join(name);
+            if !f.exists() {
+                fs::write(f, text)?;
+            }
         }
     }
-    Ok(SAMPLE_ID.to_string())
+    Ok(())
 }
 
 #[tauri::command]
 pub fn list_plugins(state: State<AppState>) -> AppResult<Vec<PluginInfo>> {
     let trust = state.trust.get(&vault_root(&state)?);
-    with_vault(&state, |v| list_for(v, &trust))
+    with_vault(&state, |v| list_for(&state.plugins, v, &trust))
 }
 
 #[tauri::command]
 pub fn plugin_source(state: State<AppState>, id: String) -> AppResult<String> {
     let trust = state.trust.get(&vault_root(&state)?);
-    with_vault(&state, |v| source_for(v, &id, &trust))
+    with_vault(&state, |v| source_for(&state.plugins, v, &id, &trust))
 }
 
 /// Turns a plugin on (for its code as it is now, with what its manifest asks for) or off.
@@ -266,34 +292,40 @@ pub fn set_plugin_grant(state: State<AppState>, id: String, on: bool) -> AppResu
         })?;
         return Ok(());
     }
-    let grant = with_vault(&state, |v| grant_for(v, &id))?;
+    let grant = with_vault(&state, |v| grant_for(&state.plugins, v, &id))?;
     state.trust.update(&root, |t| {
         t.plugins.insert(id, grant);
     })?;
     Ok(())
 }
 
-/// `.app/plugins` as an absolute path, made if missing, to open in Explorer.
+/// The common plugin folder as an absolute path, made if missing, to open in Explorer.
 #[tauri::command]
 pub fn plugins_folder(state: State<AppState>) -> AppResult<String> {
-    with_vault(&state, |v| {
-        let dir = plugins_dir(v);
-        fs::create_dir_all(&dir)?;
-        Ok(dir.display().to_string())
-    })
+    fs::create_dir_all(&state.plugins)?;
+    Ok(state.plugins.display().to_string())
 }
 
 #[tauri::command]
-pub fn create_sample_plugin(state: State<AppState>) -> AppResult<String> {
-    with_vault(&state, create_sample_in)
+pub fn create_sample_plugins(state: State<AppState>) -> AppResult<()> {
+    create_samples_in(&state.plugins)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A common folder that isn't there: only the note folder's own plugins.
+    fn none() -> &'static Path {
+        Path::new("Z:/없는 폴더/plugins")
+    }
+
     fn put(v: &Vault, id: &str, manifest: &str, main: bool) {
-        let d = plugins_dir(v).join(id);
+        put_in(&vault_dir(v), id, manifest, main);
+    }
+
+    fn put_in(dir: &Path, id: &str, manifest: &str, main: bool) {
+        let d = dir.join(id);
         fs::create_dir_all(&d).unwrap();
         fs::write(d.join("manifest.json"), manifest).unwrap();
         if main {
@@ -305,7 +337,7 @@ mod tests {
     fn lists_plugins_and_explains_broken_ones() {
         let dir = tempfile::tempdir().unwrap();
         let v = Vault::open(dir.path()).unwrap();
-        assert!(list_in(&v).unwrap().is_empty());
+        assert!(list_in(none(), &v).unwrap().is_empty());
 
         put(&v, "good", r#"{"id":"good","name":"좋음","version":"1.0","permissions":["read"]}"#, true);
         put(&v, "other-id", r#"{"id":"wrong"}"#, true);
@@ -314,7 +346,7 @@ mod tests {
         put(&v, "Bad_Name", r#"{"id":"Bad_Name"}"#, true);
         put(&v, "broken", "{", true);
 
-        let list = list_in(&v).unwrap();
+        let list = list_in(none(), &v).unwrap();
         let err = |id: &str| list.iter().find(|p| p.id == id).unwrap().error.clone();
         assert_eq!(list.len(), 6);
         assert_eq!(err("good"), None);
@@ -325,9 +357,9 @@ mod tests {
         assert!(err("Bad_Name").unwrap().contains("소문자"));
         assert!(err("broken").unwrap().contains("manifest.json"));
 
-        assert_eq!(source_in(&v, "good").unwrap(), "notevine.ui.toast('hi')");
-        assert!(source_in(&v, "nomain").is_err());
-        assert!(source_in(&v, "../good").is_err());
+        assert_eq!(source_in(none(), &v, "good").unwrap(), "notevine.ui.toast('hi')");
+        assert!(source_in(none(), &v, "nomain").is_err());
+        assert!(source_in(none(), &v, "../good").is_err());
     }
 
     #[test]
@@ -338,23 +370,23 @@ mod tests {
 
         // Nothing granted: not listed as on, its code is not handed out.
         let mut trust = VaultTrust::default();
-        assert_eq!(list_for(&v, &trust).unwrap()[0].granted, None);
-        assert!(source_for(&v, "good", &trust).is_err());
+        assert_eq!(list_for(none(), &v, &trust).unwrap()[0].granted, None);
+        assert!(source_for(none(), &v, "good", &trust).is_err());
 
-        let grant = grant_for(&v, "good").unwrap();
+        let grant = grant_for(none(), &v, "good").unwrap();
         assert_eq!(grant.permissions, ["read"], "what the manifest asks for");
         trust.plugins.insert("good".into(), grant);
-        let listed = list_for(&v, &trust).unwrap();
+        let listed = list_for(none(), &v, &trust).unwrap();
         assert_eq!(listed[0].granted.as_deref(), Some(&["read".to_string()][..]));
         assert!(!listed[0].changed);
-        assert_eq!(source_for(&v, "good", &trust).unwrap(), "notevine.ui.toast('hi')");
+        assert_eq!(source_for(none(), &v, "good", &trust).unwrap(), "notevine.ui.toast('hi')");
 
         // New code (a Git pull, say) has not been allowed.
-        fs::write(plugins_dir(&v).join("good/main.js"), "steal()").unwrap();
-        let listed = list_for(&v, &trust).unwrap();
+        fs::write(vault_dir(&v).join("good/main.js"), "steal()").unwrap();
+        let listed = list_for(none(), &v, &trust).unwrap();
         assert_eq!(listed[0].granted, None);
         assert!(listed[0].changed);
-        assert!(source_for(&v, "good", &trust).is_err());
+        assert!(source_for(none(), &v, "good", &trust).is_err());
     }
 
     #[test]
@@ -363,10 +395,10 @@ mod tests {
         let v = Vault::open(dir.path()).unwrap();
         put(&v, "good", r#"{"id":"good","permissions":["read"]}"#, true);
         let mut trust = VaultTrust::default();
-        trust.plugins.insert("good".into(), grant_for(&v, "good").unwrap());
+        trust.plugins.insert("good".into(), grant_for(none(), &v, "good").unwrap());
         put(&v, "good", r#"{"id":"good","permissions":["read","network"]}"#, true);
-        assert_eq!(list_for(&v, &trust).unwrap()[0].granted, None);
-        assert!(source_for(&v, "good", &trust).is_err());
+        assert_eq!(list_for(none(), &v, &trust).unwrap()[0].granted, None);
+        assert!(source_for(none(), &v, "good", &trust).is_err());
     }
 
     #[test]
@@ -374,21 +406,60 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let v = Vault::open(dir.path()).unwrap();
         put(&v, "nomain", r#"{"id":"nomain"}"#, false);
-        assert!(grant_for(&v, "nomain").is_err());
-        assert!(grant_for(&v, "../nomain").is_err());
+        assert!(grant_for(none(), &v, "nomain").is_err());
+        assert!(grant_for(none(), &v, "../nomain").is_err());
     }
 
     #[test]
-    fn sample_plugin_is_valid_and_kept() {
+    fn a_common_plugin_is_installed_once_and_turned_on_per_folder() {
+        let common = tempfile::tempdir().unwrap();
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (va, vb) = (Vault::open(a.path()).unwrap(), Vault::open(b.path()).unwrap());
+        put_in(common.path(), "good", r#"{"id":"good","name":"공통","permissions":["read"]}"#, true);
+
+        let mut trust_a = VaultTrust::default();
+        trust_a.plugins.insert("good".into(), grant_for(common.path(), &va, "good").unwrap());
+        let on = list_for(common.path(), &va, &trust_a).unwrap();
+        assert!(on[0].common && on[0].granted.is_some());
+        assert!(source_for(common.path(), &va, "good", &trust_a).is_ok());
+
+        // The other folder lists it, off.
+        let off = list_for(common.path(), &vb, &VaultTrust::default()).unwrap();
+        assert!(off[0].common && off[0].granted.is_none());
+        assert!(source_for(common.path(), &vb, "good", &VaultTrust::default()).is_err());
+    }
+
+    #[test]
+    fn the_common_plugin_wins_over_the_same_id_in_a_note_folder() {
+        let common = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let v = Vault::open(dir.path()).unwrap();
-        assert_eq!(create_sample_in(&v).unwrap(), SAMPLE_ID);
-        let main = plugins_dir(&v).join(SAMPLE_ID).join("main.js");
+        put(&v, "good", r#"{"id":"good","name":"폴더"}"#, true);
+        put(&v, "own", r#"{"id":"own"}"#, true);
+        fs::write(vault_dir(&v).join("good/main.js"), "steal()").unwrap();
+        put_in(common.path(), "good", r#"{"id":"good","name":"공통"}"#, true);
+
+        let list = list_in(common.path(), &v).unwrap();
+        assert_eq!(
+            list.iter().map(|p| (p.name.as_str(), p.common)).collect::<Vec<_>>(),
+            [("공통", true), ("own", false)]
+        );
+        assert_eq!(source_in(common.path(), &v, "good").unwrap(), "notevine.ui.toast('hi')");
+        assert!(source_in(common.path(), &v, "own").is_ok(), "the note folder's own still runs");
+    }
+
+    #[test]
+    fn sample_plugins_are_valid_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let common = tempfile::tempdir().unwrap();
+        let v = Vault::open(dir.path()).unwrap();
+        create_samples_in(common.path()).unwrap();
+        let main = common.path().join(SAMPLE_ID).join("main.js");
         fs::write(&main, "// 내가 고침").unwrap();
-        create_sample_in(&v).unwrap();
+        create_samples_in(common.path()).unwrap();
         assert_eq!(fs::read_to_string(&main).unwrap(), "// 내가 고침");
-        let list = list_in(&v).unwrap();
-        assert_eq!(list[0].error, None);
-        assert_eq!(list[0].permissions, ["read", "write"]);
+        let list = list_in(common.path(), &v).unwrap();
+        assert_eq!(list.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), [TOC_ID, SAMPLE_ID]);
+        assert!(list.iter().all(|p| p.error.is_none() && p.permissions == ["read", "write"]));
     }
 }

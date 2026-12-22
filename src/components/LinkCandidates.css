@@ -1,0 +1,80 @@
+/* SCR-32 연결 후보 모아 보기 */
+.modal.link-cands {
+  width: 720px;
+  outline: none;
+}
+.lc-list {
+  flex: 1;
+  min-height: 120px;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+.lc-group {
+  padding: 10px 4px;
+}
+.lc-group + .lc-group {
+  border-top: 1px solid var(--border);
+}
+.lc-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.modal .lc-why {
+  margin: 2px 0 4px 24px;
+}
+.lc-target {
+  display: block;
+  margin: 4px 0 4px 24px;
+  max-width: calc(100% - 24px);
+}
+.lc-group ul {
+  list-style: none;
+  margin: 4px 0 0 24px;
+  padding: 0;
+}
+.lc-group li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.lc-place {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 10px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.lc-place:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.lc-note {
+  flex: none;
+  width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lc-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.lc-text mark {
+  background: transparent;
+  color: var(--text);
+  font-weight: 600;
+}

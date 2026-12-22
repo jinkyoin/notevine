@@ -1,4 +1,4 @@
-// 플러그인 실행기 (FR-EXT-02). 노트 폴더 `.app/plugins/<id>/main.js`를 플러그인마다 보이지 않는
+// 플러그인 실행기 (FR-EXT-02). 공통 플러그인 폴더(또는 노트 폴더 `.app/plugins`)의 `<id>/main.js`를 플러그인마다 보이지 않는
 // 샌드박스 프레임에서 돌린다. 프레임은 앱(Tauri)에 직접 닿지 못하고 네트워크도 막혀 있어서,
 // 할 수 있는 일은 postMessage로 부르는 `notevine.*` 함수뿐이다. 그 함수마다 사용자가 켤 때
 // 허락한 권한(read·write·network)을 여기서 확인한다. 허락은 노트 폴더가 아니라 이 PC에 저장되고
@@ -43,12 +43,12 @@ interface Panel {
 }
 
 interface PluginState {
-  /** Plugins found in `.app/plugins` (also broken ones). */
+  /** Installed plugins (also broken ones). */
   infos: PluginInfo[];
   panels: Record<string, Panel>;
   /** Plugin id → the last error it reported. */
   errors: Record<string, string>;
-  /** Bumped to read `.app/plugins` again and restart the plugins. */
+  /** Bumped to read the plugins again and restart the plugins. */
   reloadSeq: number;
   reload(): void;
 }
