@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, type TreeNode } from "../api";
+import { folderSelected, runFolderItem, usePlugins } from "../plugins";
 import { useApp } from "../store";
 import { baseName, countNotes, findNode, noteTitle, parentPath, treeKeyAction } from "../lib/tree";
 import { paraActions, paraInfo } from "../lib/para";
@@ -206,7 +207,12 @@ function Row({
           if (from && from !== node.path) move(from, node.path);
         }}
         {...(isFolder
-          ? { onClick: () => toggleFolder(node.path) }
+          ? {
+              onClick: () => {
+                toggleFolder(node.path);
+                folderSelected(node.path);
+              },
+            }
           : node.kind === "note"
             ? openProps((o) => openNote(node.path, undefined, undefined, o))
             : // Other files open on a double click, so a single click (or a drag to the AI box)
@@ -221,6 +227,7 @@ function Row({
           e.preventDefault();
           e.stopPropagation();
           onSelect(node.path);
+          if (isFolder) folderSelected(node.path);
           onMenu({ x: e.clientX, y: e.clientY, node });
         }}
         title={
@@ -335,7 +342,7 @@ function ContextMenu({ menu, onClose, onMove }: { menu: Menu; onClose: () => voi
     };
   }, [onClose]);
 
-  type Item = { label: string; run: () => void; danger?: boolean };
+  type Item = { label: string; run: () => void; danger?: boolean; title?: string };
   /** A line of small buttons ("새로 만들기  노트 · 캔버스 · 폴더"). */
   type Row = { row: string; buttons: [string, () => void][] };
   const newRow: Row = {
@@ -372,6 +379,14 @@ function ContextMenu({ menu, onClose, onMove }: { menu: Menu; onClose: () => voi
           buttons: (["table", "board", "calendar", "graph"] as const).map((m): [string, () => void] => [MODE_LABEL[m], () => setTableView(node.path, m)]),
         },
       ]);
+      // FR-EXT-02: what the plugins that are on add for folders.
+      groups.push(
+        usePlugins.getState().folderItems.map((i) => ({
+          label: i.name,
+          title: tx("플러그인: {0}", i.pluginName),
+          run: () => runFolderItem(i, node.path),
+        })),
+      );
     } else {
       // New things go into the note's folder.
       groups.push([newRow]);
@@ -448,7 +463,8 @@ function ContextMenu({ menu, onClose, onMove }: { menu: Menu; onClose: () => voi
             </li>
           ) : (
             <li
-              key={it.label}
+              key={it.title ? `${it.title}/${it.label}` : it.label}
+              title={it.title}
               className={it.danger ? "danger" : ""}
               onClick={() => {
                 onClose();

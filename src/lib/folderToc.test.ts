@@ -1,9 +1,12 @@
+// @vitest-environment jsdom
 // '폴더 목차' 플러그인(plugins/folder-toc, FR-EXT-02)을 가짜 notevine으로 돌린다: 링크 표기, 표시 밖의 글 보존.
 import { describe, expect, it } from "vitest";
 import code from "../../plugins/folder-toc/main.js?raw";
 
 function run(files: Record<string, string>, active: string | null = null) {
   const commands: Record<string, () => Promise<void>> = {};
+  const events: Record<string, (p: string | null) => Promise<void>> = {};
+  const menu: Record<string, (f: string) => Promise<void>> = {};
   const toasts: string[] = [];
   let html = "";
   let act: (a: string, arg: string, v: Record<string, unknown>) => Promise<void> = async () => {};
@@ -17,14 +20,48 @@ function run(files: Record<string, string>, active: string | null = null) {
     },
     panel: { show: async () => {}, set: async (h: string) => void (html = h), onAction: (f: typeof act) => void (act = f) },
     ui: { toast: async (t: string) => void toasts.push(t) },
-    on: () => {},
+    on: (e: string, f: (p: string | null) => Promise<void>) => void (events[e] = f),
+    folderMenu: { add: (c: { id: string; run: (f: string) => Promise<void> }) => void (menu[c.id] = c.run) },
     commands: { add: (c: { id: string; run: () => Promise<void> }) => void (commands[c.id] = c.run) },
   };
   new Function("notevine", code)(notevine);
-  return { commands, toasts, html: () => html, act: (a: string, folder?: string) => act(a, "", { folder }) };
+  const selected = () => new DOMParser().parseFromString(html, "text/html").querySelector("select")!.value;
+  return { commands, events, menu, selected, toasts, html: () => html, act: (a: string, folder?: string) => act(a, "", { folder }) };
 }
 
 describe("folder-toc plugin", () => {
+  it("selects the folder picked in the tree, and keeps it after making the note", async () => {
+    const p = run({ "일/가.md": "", "일/하위/나.md": "", "밖.md": "" }, "일/가.md");
+    await p.events["note-open"]("일/가.md");
+    expect(p.selected()).toBe("일");
+    await p.events["folder-select"]("일/하위");
+    expect(p.selected()).toBe("일/하위");
+    await p.act("make", "일/하위");
+    expect(p.selected()).toBe("일/하위");
+    await p.events["folder-select"]("빈 폴더");
+    expect(p.selected()).toBe("빈 폴더");
+    // Another note opened: back to its folder.
+    await p.events["note-open"]("일/가.md");
+    expect(p.selected()).toBe("일");
+  });
+
+  it("makes the note in the folder whose menu was used, whatever note is open", async () => {
+    const files: Record<string, string> = { "일/가.md": "", "일/하위/나.md": "" };
+    const p = run(files, "일/가.md");
+    await p.menu.make("일/하위");
+    expect(files["일/하위/하위 목차.md"]).toContain("[[일/하위/나|나]]");
+    expect(files["일/일 목차.md"]).toBeUndefined();
+    expect(p.selected()).toBe("일/하위");
+  });
+
+  it("draws the panel again when the same folder is picked twice (its box may have been changed by hand)", async () => {
+    const p = run({ "일/가.md": "" });
+    await p.events["folder-select"]("일");
+    const before = p.html();
+    await p.events["folder-select"]("일");
+    expect(p.html()).not.toBe(before);
+  });
+
   it("links notes by path, notes in subfolders under the folder's name", async () => {
     const files = { "일/나.md": "", "일/가.md": "", "일/_안내.md": "", "일/하위/v1.2.md": "", "일/하위/a [1]#b.md": "", "다른/가.md": "" };
     await run(files).act("make", "일");

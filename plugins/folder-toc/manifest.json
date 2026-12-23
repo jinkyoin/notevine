@@ -1,7 +1,7 @@
 {
   "id": "folder-toc",
   "name": "폴더 목차",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "폴더 안 노트를 모두 링크한 목차 노트를 만들어 그래프와 백링크에서 이어지게 합니다. 목차 표시 밖에 쓴 글은 그대로 둡니다.",
   "author": "Notevine",
   "permissions": ["read", "write"]

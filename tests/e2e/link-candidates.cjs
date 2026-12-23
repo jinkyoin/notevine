@@ -73,6 +73,22 @@ const read = (f) => fs.readFileSync(path.join(A, f), "utf8");
   await store(() => window.__notevine.getState().openNote("업무/KYWA.md"));
   const panel = page.locator('.plugin-panel[data-plugin="folder-toc"]');
   await panel.locator("select").waitFor();
+  // A folder clicked in the tree is selected in the panel, also after the box was changed by hand.
+  const shows = (v) => page.waitForFunction((x) => document.querySelector('.plugin-panel[data-plugin="folder-toc"] select')?.value === x, v);
+  const row = (name) => page.locator(".tree-row.folder", { hasText: new RegExp(`^${name}\\d*$`) });
+  await shows("업무");
+  await row("가").click();
+  await shows("업무/가");
+  await panel.locator("select").selectOption("");
+  await row("가").click();
+  await shows("업무/가");
+  await row("나").click({ button: "right" });
+  await shows("업무/나");
+  // The plugin's entry in the folder's menu makes the note in that folder.
+  await page.screenshot({ path: path.join(SHOTS, "folder-menu.png") });
+  await page.locator("li", { hasText: /^목차 만들기·고치기$/ }).click();
+  await page.waitForFunction(() => window.__notevine.getState().notes.some((n) => n.path === "업무/나/나 목차.md"));
+  assert(read("업무/나/나 목차.md").includes("[[업무/나/회의록|회의록]]"));
   await panel.locator("select").selectOption("업무");
   await panel.getByRole("button", { name: "목차 만들기·고치기" }).click();
   await page.waitForFunction(() => window.__notevine.getState().notes.some((n) => n.path === "업무/업무 목차.md"));

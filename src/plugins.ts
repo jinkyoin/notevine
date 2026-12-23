@@ -12,7 +12,7 @@ import { useApp } from "./store";
 
 import { tx } from "./i18n";
 export const PERMISSION_LABEL: Record<PluginPermission, string> = {
-  read: tx("노트 읽기 (목록·내용·열린 노트·선택한 글, 노트 열기·저장 알림)"),
+  read: tx("노트 읽기 (목록·내용·열린 노트·선택한 글, 노트 열기·저장과 폴더 선택 알림, 폴더 메뉴)"),
   write: tx("노트 쓰기 (노트 고치기·만들기, 편집기에 글 넣기)"),
   network: tx("인터넷 접속 (웹 페이지 받아 오기)"),
 };
@@ -24,6 +24,8 @@ const NEEDS: Record<string, PluginPermission | null> = {
   "panel.set": null,
   "panel.hide": null,
   "ui.toast": null,
+  // Tells the plugin a folder's path, as `folder-select` does.
+  "folderMenu.add": "read",
   on: "read",
   "notes.list": "read",
   "notes.read": "read",
@@ -35,17 +37,26 @@ const NEEDS: Record<string, PluginPermission | null> = {
   "net.fetch": "network",
 };
 
-export const PLUGIN_EVENTS = ["note-open", "note-save"] as const;
+export const PLUGIN_EVENTS = ["note-open", "note-save", "folder-select"] as const;
 
 interface Panel {
   title: string;
   html: string;
 }
 
+/** An entry a plugin put in the menu of the file tree's folders. */
+export interface FolderItem {
+  plugin: string;
+  pluginName: string;
+  id: string;
+  name: string;
+}
+
 interface PluginState {
   /** Installed plugins (also broken ones). */
   infos: PluginInfo[];
   panels: Record<string, Panel>;
+  folderItems: FolderItem[];
   /** Plugin id → the last error it reported. */
   errors: Record<string, string>;
   /** Bumped to read the plugins again and restart the plugins. */
@@ -56,6 +67,7 @@ interface PluginState {
 export const usePlugins = create<PluginState>((set, get) => ({
   infos: [],
   panels: {},
+  folderItems: [],
   errors: {},
   reloadSeq: 0,
   reload: () => set({ reloadSeq: get().reloadSeq + 1 }),
@@ -73,6 +85,7 @@ const BOOTSTRAP = `
   }
   const pending = new Map();
   const commands = new Map();
+  const folderItems = new Map();
   const events = new Map();
   let actionHandler = null;
   let seq = 0;
@@ -94,6 +107,7 @@ const BOOTSTRAP = `
         pending.delete(m.reply);
         if (p) m.ok ? p.resolve(m.value) : p.reject(new Error(m.error));
       } else if (m.type === "command") await commands.get(m.id)?.();
+      else if (m.type === "folder-item") await folderItems.get(m.id)?.(m.folder);
       else if (m.type === "event") for (const fn of events.get(m.event) || []) await fn(m.payload);
       else if (m.type === "action" && actionHandler) await actionHandler(m.action, m.arg, m.values);
     } catch (err) {
@@ -102,6 +116,7 @@ const BOOTSTRAP = `
   });
   window.notevine = Object.freeze({
     commands: { add: ({ id, name, run }) => (commands.set(String(id), run), call("commands.add", String(id), String(name))) },
+    folderMenu: { add: ({ id, name, run }) => (folderItems.set(String(id), run), call("folderMenu.add", String(id), String(name))) },
     on: (event, fn) => {
       if (!events.has(event)) events.set(event, []);
       events.get(event).push(fn);
@@ -180,7 +195,20 @@ class PluginHost {
 
   emit(event: string, path: string | null) {
     if (!this.events.has(event)) return;
-    void this.hidden(path).then((h) => h || this.send({ type: "event", event, payload: path }));
+    const hidden = event === "folder-select" ? this.hiddenFolder(path ?? "") : this.hidden(path);
+    void hidden.then((h) => h || this.send({ type: "event", event, payload: path }));
+  }
+
+  async runFolderItem(id: string, folder: string) {
+    if (await this.hiddenFolder(folder)) return useApp.getState().toast(PRIVATE_HIDDEN(), "error");
+    this.send({ type: "folder-item", id, folder });
+  }
+
+  /** As `notes.list`: a folder with nothing but #비공개 notes (or none it could list) is not named to a network plugin. */
+  private async hiddenFolder(folder: string): Promise<boolean> {
+    if (!this.perms.has("network")) return false;
+    const inside = useApp.getState().notes.map((n) => n.path).filter((p) => p.startsWith(folder + "/"));
+    return !inside.length || (await api.aiPrivateNotes(inside)).length >= inside.length;
   }
 
   /** What may leave the PC never includes #비공개 notes (as for AI). Judged on what is saved, so a tag just typed counts. */
@@ -194,6 +222,7 @@ class PluginHost {
   stop() {
     this.unregister.forEach((f) => f());
     this.frame.remove();
+    usePlugins.setState((s) => ({ folderItems: s.folderItems.filter((i) => i.plugin !== this.info.id) }));
     const { panels } = usePlugins.getState();
     if (panels[this.info.id]) {
       const { [this.info.id]: _gone, ...rest } = panels;
@@ -237,6 +266,11 @@ class PluginHost {
             },
           ]),
         );
+        return null;
+      }
+      case "folderMenu.add": {
+        const item = { plugin: pid, pluginName: this.info.name, id: str(0), name: str(1) };
+        usePlugins.setState((s) => ({ folderItems: [...s.folderItems.filter((i) => i.plugin !== pid || i.id !== item.id), item] }));
         return null;
       }
       case "panel.show":
@@ -317,6 +351,16 @@ export function panelAction(pluginId: string, action: string, arg: string | unde
   hosts.find((h) => h.info.id === pluginId)?.send({ type: "action", action, arg, values });
 }
 
+/** Runs a plugin's entry of a folder's menu for that folder. */
+export function runFolderItem(item: FolderItem, folder: string) {
+  void hosts.find((h) => h.info.id === item.plugin)?.runFolderItem(item.id, folder).catch((e) => useApp.getState().toast(errorMessage(e), "error"));
+}
+
+/** Tells plugins which folder was picked in the file tree (`folder-select`), also when it is the same one again. */
+export function folderSelected(path: string) {
+  hosts.forEach((h) => h.emit("folder-select", path));
+}
+
 function onMessage(e: MessageEvent) {
   const host = hosts.find((h) => h.frame.contentWindow === e.source);
   const m = e.data;
@@ -337,7 +381,7 @@ export function usePluginHost() {
     holder.setAttribute("aria-hidden", "true");
     document.body.appendChild(holder);
     window.addEventListener("message", onMessage);
-    usePlugins.setState({ errors: {}, panels: {} });
+    usePlugins.setState({ errors: {}, panels: {}, folderItems: [] });
     (async () => {
       const infos = await api.listPlugins().catch(() => [] as PluginInfo[]);
       if (!live) return;

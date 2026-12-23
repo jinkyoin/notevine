@@ -113,6 +113,7 @@ async function once(work) {
 
 const make = (folder) =>
   once(async () => {
+    picked = folder; // stays selected when the panel is drawn again
     const done = await writeToc(folder);
     if (done === "made") await updateAbove(folder);
     const name = tocName(folder);
@@ -139,21 +140,36 @@ function allFolders(paths) {
   return [...out].sort(byName.compare);
 }
 
-/** The panel; the open note's folder is picked. */
+/** The folder picked in the file tree or used last; null: the open note's. */
+let picked = null;
+/** Goes up with each pick, so the panel is drawn again even when only its box was changed by hand. */
+let turn = 0;
+const pick = (folder) => {
+  picked = folder;
+  turn++;
+  return render();
+};
+
+/** The panel; the picked folder, or the open note's, is selected. */
 async function render() {
   const paths = await listPaths();
   const open = await notevine.notes.active();
-  const now = open ? parentOf(open) : "";
+  const now = picked ?? (open ? parentOf(open) : "");
+  const folders = allFolders(paths);
+  // A folder without notes can be picked in the tree too.
+  if (now && !folders.includes(now)) folders.push(now), folders.sort(byName.compare);
   const option = (f) => `<option value="${escapeHtml(f)}"${f === now ? " selected" : ""}>${escapeHtml(f || "(노트 폴더 맨 위)")}</option>`;
   await notevine.panel.set(
-    `<p><label>폴더 <select name="folder">${["", ...allFolders(paths)].map(option).join("")}</select></label></p>` +
+    `<p><label>폴더 <select name="folder" data-arg="${turn}">${["", ...folders].map(option).join("")}</select></label></p>` +
       `<p><button data-action="make">목차 만들기·고치기</button> <button data-action="all">모든 목차 새로 고침</button></p>`,
   );
 }
 
 notevine.panel.show("폴더 목차");
 notevine.panel.onAction((action, _arg, values) => (action === "all" ? refreshAll() : make(String(values.folder ?? ""))));
-notevine.on("note-open", render);
+notevine.on("note-open", () => pick(null));
+notevine.on("folder-select", pick);
+notevine.folderMenu.add({ id: "make", name: "목차 만들기·고치기", run: make });
 notevine.commands.add({
   id: "make",
   name: "열린 노트의 폴더 목차 만들기·고치기",
