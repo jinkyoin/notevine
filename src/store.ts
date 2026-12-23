@@ -208,6 +208,8 @@ interface AppStore {
   folderMode: FolderMode;
   /** Folder views (표·보드·캘린더·그래프) open as tabs next to the note tabs; the one on screen is `tableView` + `folderMode`. */
   viewTabs: ViewTab[];
+  /** Folder picked in the file tree while a graph is on screen: its notes stand out there (FR-UI-05). A new object at every pick. */
+  graphFocus: { folder: string } | null;
   /** Note shown beside the current one, in the right pane of the split view (FR-EDT-07), or null. */
   splitPath: string | null;
   leftOpen: boolean;
@@ -324,6 +326,8 @@ interface AppStore {
    */
   setTableView(folder: string | null, mode?: FolderMode, opts?: { replace?: boolean }): void;
   /** Closes one folder view tab. */
+  /** Makes a folder's notes stand out in the graph on screen; does nothing without one. */
+  focusGraph(folder: string): void;
   closeViewTab(tab: ViewTab): void;
   /** Sets (or with undefined removes) a frontmatter property, through the editor when the note is open. */
   setNoteProperty(path: string, key: string, value: Prop["value"] | undefined): Promise<void>;
@@ -679,6 +683,7 @@ export const useApp = create<AppStore>((set, get) => {
     canvasView: null,
     folderMode: "table",
     viewTabs: [],
+    graphFocus: null,
     splitPath: null,
     leftOpen: true,
     rightOpen: true,
@@ -1251,6 +1256,10 @@ export const useApp = create<AppStore>((set, get) => {
         if (!tabs.some((v) => sameView(v, next))) tabs = [...tabs, next];
         set({ tableView, folderMode: next.mode, viewTabs: tabs, pdfView: null, canvasView: null });
       });
+    },
+
+    focusGraph(folder) {
+      if (get().tableView !== null && get().folderMode === "graph") set({ graphFocus: { folder } });
     },
 
     closeViewTab(tab) {

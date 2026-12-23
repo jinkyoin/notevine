@@ -24,6 +24,8 @@ it("tells plugins the folder clicked, and puts their entries in its menu", async
     ] as never,
     openNote: vi.fn() as never,
   });
+  const focusGraph = vi.fn();
+  useApp.setState({ focusGraph });
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   await act(async () => root.render(<Explorer />));
@@ -32,6 +34,7 @@ it("tells plugins the folder clicked, and puts their entries in its menu", async
   await act(async () => row("folder").click());
   await act(async () => row("note").click());
   expect(folderSelected.mock.calls).toEqual([["일"], ["일"]]);
+  expect(focusGraph.mock.calls).toEqual([["일"], ["일"]]);
 
   // A plugin's entry is in a folder's menu only, and runs for that folder.
   const menu = async (kind: string) => {

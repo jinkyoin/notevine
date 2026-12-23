@@ -1,9 +1,11 @@
 // 그래프 뷰 (FR-UI-05): 폴더 안 노트를 점으로, 노트 사이 링크를 선으로 그린다. 끌어서 이동, 휠로 확대, 누르면 노트가 열린다.
+// 파일 트리에서 폴더를 누르면 그 폴더의 노트를 강조한다.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type LinkGraph } from "../api";
 import { runCommand } from "../commands";
 import { useApp } from "../store";
-import { degrees, fitView, initialLayout, stepLayout, type Point } from "../lib/graphLayout";
+import { degrees, fitView, inFolder, initialLayout, stepLayout, type Point } from "../lib/graphLayout";
+import { baseName } from "../lib/tree";
 
 import { tx } from "../i18n";
 const TICKS = 300;
@@ -31,7 +33,14 @@ export function FolderGraph({ folder }: { folder: string }) {
   const svg = useRef<SVGSVGElement>(null);
   const sizeRef = useRef(size);
   sizeRef.current = size;
-  const fit = () => setView(fitView(pts.current, sizeRef.current.w, sizeRef.current.h));
+  const fit = (only?: Set<number> | null) =>
+    setView(fitView(only?.size ? pts.current.filter((_, i) => only.has(i)) : pts.current, sizeRef.current.w, sizeRef.current.h));
+
+  // The folder that stands out goes with the picture it was picked for.
+  const focus = useApp((s) => s.graphFocus);
+  const root = useApp((s) => s.vault?.root);
+  const unfocus = () => useApp.setState({ graphFocus: null });
+  useEffect(() => unfocus, [folder, root]);
 
   useEffect(() => {
     let live = true;
@@ -68,6 +77,13 @@ export function FolderGraph({ folder }: { folder: string }) {
     return { nodes, edges };
   }, [graph, hideLonely, folder, templates]);
 
+  const focused = useMemo(() => {
+    const set = focus && shown ? inFolder(shown.nodes.map((n) => n.path), focus.folder) : null;
+    return set?.size ? set : null;
+  }, [focus, shown]);
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
+
   // Lay out again from scratch when the graph changes, a few steps per frame.
   useEffect(() => {
     if (!shown) return;
@@ -87,11 +103,21 @@ export function FolderGraph({ folder }: { folder: string }) {
       redraw((n) => n + 1);
       if (tick < TICKS) frame = requestAnimationFrame(run);
       // A new picture is framed once it settles; one that only changed a little stays put.
-      else if (!known) fit();
+      else if (!known) fit(focusedRef.current);
     };
     frame = requestAnimationFrame(run);
     return () => cancelAnimationFrame(frame);
   }, [shown]);
+
+  // Every pick of a folder brings its notes into view, also of the same one again. After the layout
+  // effect, which puts the points of a new graph in place.
+  const ready = shown !== null;
+  useEffect(() => {
+    if (!focus || !ready) return;
+    if (focusedRef.current) return fit(focusedRef.current);
+    unfocus();
+    useApp.getState().toast(tx("지금 그래프에 보이는 노트가 이 폴더에 없습니다: {0}", focus.folder));
+  }, [focus, ready]);
 
   // Wheel zoom around the pointer; React's onWheel is passive, so listen directly.
   useEffect(() => {
@@ -137,11 +163,16 @@ export function FolderGraph({ folder }: { folder: string }) {
         <label className="muted small">
           <input type="checkbox" checked={hideLonely} onChange={(e) => setHideLonely(e.target.checked)} /> {" "}{tx("링크 없는 노트 숨기기")}
         </label>
+        {focused && (
+          <button className="btn ghost small graph-focus" title={tx("강조 풀기: {0}", focus!.folder)} onClick={unfocus}>
+            {tx("강조: {0} · 노트 {1}개", baseName(focus!.folder), focused.size)} ✕
+          </button>
+        )}
         <span className="spacer" />
         <button className="btn ghost small" title={tx("노트 이름이 링크 없이 적힌 곳을 모아 링크로 바꿉니다")} onClick={() => runCommand("links.candidates")}>
           {tx("연결 후보 모아 보기")}
         </button>
-        <button className="btn ghost small" onClick={fit}>
+        <button className="btn ghost small" onClick={() => fit()}>
           {tx("화면에 맞추기")}
         </button>
       </div>
@@ -161,6 +192,8 @@ export function FolderGraph({ folder }: { folder: string }) {
           onPointerMove={(e) => {
             const d = drag.current;
             if (!d) return;
+            // A hand that shakes a little while clicking an empty spot doesn't move the picture.
+            if (d.kind === "pan" && !d.moved && Math.hypot(e.clientX - d.x - view.x, e.clientY - d.y - view.y) < 4) return;
             d.moved = true;
             if (d.kind === "pan") setView((v) => ({ ...v, x: e.clientX - d.x, y: e.clientY - d.y }));
             else {
@@ -172,6 +205,7 @@ export function FolderGraph({ folder }: { folder: string }) {
           onPointerUp={(e) => {
             const d = drag.current;
             drag.current = null;
+            if (d?.kind === "pan" && !d.moved) unfocus();
             if (d?.kind === "node" && !d.moved) {
               useApp.getState().openNote(nodes[d.i].path, undefined, undefined, { newTab: e.ctrlKey || e.metaKey });
             }
@@ -183,16 +217,18 @@ export function FolderGraph({ folder }: { folder: string }) {
                 const p = pts.current[a];
                 const q = pts.current[b];
                 if (!p || !q) return null;
-                return <line key={`${a}-${b}`} x1={p.x} y1={p.y} x2={q.x} y2={q.y} className={hover !== null && (a === hover || b === hover) ? "on" : ""} />;
+                const cls = hover !== null ? (a === hover || b === hover ? "on" : "") : focused && !focused.has(a) && !focused.has(b) ? "dim" : "";
+                return <line key={`${a}-${b}`} x1={p.x} y1={p.y} x2={q.x} y2={q.y} className={cls} />;
               })}
             </g>
             {nodes.map((n, i) => {
               const p = pts.current[i];
               if (!p) return null;
               const r = radius(n.deg);
-              const lit = hover === i || near.has(i);
-              const dim = hover !== null && !lit;
-              const label = nodes.length <= 60 || lit || n.path === openPath || view.k >= 1.4 || (n.deg >= 3 && view.k >= 0.8);
+              const lit = hover !== null ? hover === i || near.has(i) : !!focused?.has(i);
+              const dim = (hover !== null || focused !== null) && !lit;
+              const named = lit && (hover !== null || focused!.size <= 60);
+              const label = nodes.length <= 60 || named || n.path === openPath || view.k >= 1.4 || (n.deg >= 3 && view.k >= 0.8);
               return (
                 <g
                   key={n.path}

@@ -84,6 +84,11 @@ export function fitView(pts: { x: number; y: number }[], w: number, h: number, m
   return { k, x: (-(x0 + x1) / 2) * k, y: (-(y0 + y1) / 2) * k };
 }
 
+/** Positions in `paths` of the notes in `folder`, subfolders included. */
+export function inFolder(paths: string[], folder: string): Set<number> {
+  return new Set(paths.flatMap((p, i) => (p.startsWith(folder + "/") ? [i] : [])));
+}
+
 /** Number of links per node. */
 export function degrees(n: number, edges: [number, number][]): number[] {
   const deg = new Array<number>(n).fill(0);

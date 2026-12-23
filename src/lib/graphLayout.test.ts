@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { degrees, initialLayout, stepLayout } from "./graphLayout";
+import { degrees, inFolder, initialLayout, stepLayout } from "./graphLayout";
 
 const dist = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
 
@@ -19,6 +19,10 @@ describe("graph layout", () => {
     ];
     stepLayout(pts, [], 1);
     expect(dist(pts[0], pts[1])).toBeGreaterThan(0);
+  });
+
+  it("finds a folder's notes, not those of a folder whose name starts the same", () => {
+    expect([...inFolder(["일/a.md", "일지/b.md", "일/가/c.md", "일.md"], "일")]).toEqual([0, 2]);
   });
 
   it("counts links per note", () => {

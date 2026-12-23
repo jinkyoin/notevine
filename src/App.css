@@ -1060,6 +1060,9 @@ button {
   stroke: var(--accent);
   stroke-width: 2;
 }
+.graph-edges line.dim {
+  opacity: 0.35;
+}
 .graph-node circle {
   fill: var(--muted);
   stroke: var(--bg);

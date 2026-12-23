@@ -211,6 +211,7 @@ function Row({
               onClick: () => {
                 toggleFolder(node.path);
                 folderSelected(node.path);
+                useApp.getState().focusGraph(node.path);
               },
             }
           : node.kind === "note"
