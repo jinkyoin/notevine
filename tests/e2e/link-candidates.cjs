@@ -21,6 +21,7 @@ for (const [f, t] of Object.entries(files)) {
   fs.mkdirSync(path.dirname(path.join(A, f)), { recursive: true });
   fs.writeFileSync(path.join(A, f), t);
 }
+fs.writeFileSync(path.join(A, "업무/견적서.xlsx"), "x");
 fs.mkdirSync(B, { recursive: true });
 fs.writeFileSync(path.join(B, "b.md"), "b\n");
 const read = (f) => fs.readFileSync(path.join(A, f), "utf8");
@@ -63,6 +64,9 @@ const read = (f) => fs.readFileSync(path.join(A, f), "utf8");
 
   // Installed once, listed in both folders, on only where it was turned on.
   await api("createSamplePlugins");
+  // Files already installed are kept: a run after a change needs the repository's own.
+  const common = await api("pluginsFolder");
+  for (const f of ["manifest.json", "main.js"]) fs.copyFileSync(path.join(__dirname, "../../plugins/folder-toc", f), path.join(common, "folder-toc", f));
   await api("setPluginGrant", "folder-toc", true);
   const state = async () => (await api("listPlugins")).filter((p) => p.id === "folder-toc").map((p) => [p.common, !!p.granted])[0];
   assert.deepEqual(await state(), [true, true]);
@@ -93,6 +97,8 @@ const read = (f) => fs.readFileSync(path.join(A, f), "utf8");
   await panel.getByRole("button", { name: "목차 만들기·고치기" }).click();
   await page.waitForFunction(() => window.__notevine.getState().notes.some((n) => n.path === "업무/업무 목차.md"));
   console.log(read("업무/업무 목차.md"));
+  assert(read("업무/업무 목차.md").includes("- [[업무/견적서.xlsx|견적서.xlsx]]"), "other files are linked too");
+  assert.equal(await api("resolveAttachment", "업무/견적서.xlsx", "업무/업무 목차.md"), "업무/견적서.xlsx");
   await page.screenshot({ path: path.join(SHOTS, "folder-toc.png") });
   const graph = await api("linkGraph", "업무");
   console.log("graph:", JSON.stringify(graph).slice(0, 700));

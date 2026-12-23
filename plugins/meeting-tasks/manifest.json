@@ -1,0 +1,8 @@
+{
+  "id": "meeting-tasks",
+  "name": "회의록 후속 작업",
+  "version": "1.0.0",
+  "description": "열린 회의록에서 결정 사항과 후속 작업을 추려 보여 주고, 확인하면 담당자·마감일 속성이 붙은 작업 노트를 만듭니다. 회의록은 고치지 않고, AI나 인터넷을 쓰지 않습니다.",
+  "author": "Notevine",
+  "permissions": ["read", "write"]
+}

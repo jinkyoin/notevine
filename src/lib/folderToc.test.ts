@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import code from "../../plugins/folder-toc/main.js?raw";
 
-function run(files: Record<string, string>, active: string | null = null) {
+function run(files: Record<string, string>, active: string | null = null, others?: string[]) {
   const commands: Record<string, () => Promise<void>> = {};
   const events: Record<string, (p: string | null) => Promise<void>> = {};
   const menu: Record<string, (f: string) => Promise<void>> = {};
@@ -18,6 +18,7 @@ function run(files: Record<string, string>, active: string | null = null) {
       write: async (p: string, t: string) => void (files[p] = t),
       create: async (f: string, n: string, t: string) => ((files[`${f ? f + "/" : ""}${n}.md`] = t), n),
     },
+    ...(others && { files: { list: async () => others.map((path) => ({ path })) } }),
     panel: { show: async () => {}, set: async (h: string) => void (html = h), onAction: (f: typeof act) => void (act = f) },
     ui: { toast: async (t: string) => void toasts.push(t) },
     on: (e: string, f: (p: string | null) => Promise<void>) => void (events[e] = f),
@@ -73,6 +74,28 @@ describe("folder-toc plugin", () => {
       "  - [a (1)#b](%ED%95%98%EC%9C%84/a%20%5B1%5D%23b.md)",
       "  - [[일/하위/v1.2.md|v1.2]]",
     ]);
+  });
+
+  it("links other files below the notes, with their extension; not those a link can't open or Office leaves behind", async () => {
+    const files: Record<string, string> = { "일/나.md": "", "일/하위/다.md": "" };
+    const others = ["일/견적서.xlsx", "일/가.pdf", "일/자료 [1].hwp", "일/README", "일/~$견적서.xlsx", "일/Thumbs.db", "일/그림/a.png", "밖.pdf"];
+    const p = run(files, null, others);
+    await p.act("make", "일");
+    expect(files["일/일 목차.md"].split("\n").filter((l) => l.trim().startsWith("- "))).toEqual([
+      "- [[일/나|나]]",
+      "- [[일/가.pdf|가.pdf]]",
+      "- [[일/견적서.xlsx|견적서.xlsx]]",
+      "- [자료 (1).hwp](%EC%9E%90%EB%A3%8C%20%5B1%5D.hwp)",
+      "- **그림**",
+      "  - [[일/그림/a.png|a.png]]",
+      "- **하위**",
+      "  - [[일/하위/다|다]]",
+    ]);
+    // A folder with files only gets a contents note too; at the top a file is linked by its name.
+    await p.act("make", "일/그림");
+    expect(files["일/그림/그림 목차.md"]).toContain("[[일/그림/a.png|a.png]]");
+    await p.act("make", "");
+    expect(files["전체 목차.md"]).toContain("- [[밖.pdf]]");
   });
 
   it("rewrites only what is between the marks, and is quiet when nothing changed", async () => {

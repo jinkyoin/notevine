@@ -9,10 +9,11 @@ import DOMPurify from "dompurify";
 import { api, errorMessage, type PluginInfo, type PluginPermission } from "./api";
 import { registerCommands } from "./commands";
 import { useApp } from "./store";
+import { ancestors, otherFiles } from "./lib/tree";
 
 import { tx } from "./i18n";
 export const PERMISSION_LABEL: Record<PluginPermission, string> = {
-  read: tx("노트 읽기 (목록·내용·열린 노트·선택한 글, 노트 열기·저장과 폴더 선택 알림, 폴더 메뉴)"),
+  read: tx("노트 읽기 (목록·내용·열린 노트·선택한 글, 다른 파일의 이름, 노트 열기·저장과 폴더 선택 알림, 폴더 메뉴)"),
   write: tx("노트 쓰기 (노트 고치기·만들기, 편집기에 글 넣기)"),
   network: tx("인터넷 접속 (웹 페이지 받아 오기)"),
 };
@@ -30,6 +31,7 @@ const NEEDS: Record<string, PluginPermission | null> = {
   "notes.list": "read",
   "notes.read": "read",
   "notes.active": "read",
+  "files.list": "read",
   "editor.selection": "read",
   "notes.write": "write",
   "notes.create": "write",
@@ -136,6 +138,7 @@ const BOOTSTRAP = `
       write: (path, text) => call("notes.write", String(path), String(text)),
       create: (folder, name, text) => call("notes.create", String(folder || ""), String(name), String(text || "")),
     },
+    files: { list: () => call("files.list") },
     editor: {
       selection: () => call("editor.selection"),
       insert: (text) => call("editor.insert", String(text)),
@@ -293,7 +296,16 @@ class PluginHost {
         return null;
       case "notes.list": {
         const hide = new Set(this.perms.has("network") ? await api.aiPrivateNotes(app.notes.map((n) => n.path)) : []);
-        return app.notes.filter((n) => !hide.has(n.path)).map((n) => ({ path: n.path, title: n.title }));
+        // Other names too: a plugin can't tell where `[[KYWA]]` goes without them.
+        return app.notes.filter((n) => !hide.has(n.path)).map((n) => ({ path: n.path, title: n.title, aliases: [...(n.aliases ?? [])] }));
+      }
+      case "files.list": {
+        const files = otherFiles(app.tree);
+        if (!this.perms.has("network")) return files.map((path) => ({ path }));
+        // As `folder-select`: a folder with nothing but #비공개 notes (or no notes) is not named, nor what is in it.
+        const hide = new Set(await api.aiPrivateNotes(app.notes.map((n) => n.path)));
+        const open = new Set(app.notes.filter((n) => !hide.has(n.path)).flatMap((n) => ancestors(n.path)));
+        return files.filter((p) => ancestors(p).every((f) => open.has(f))).map((path) => ({ path }));
       }
       case "notes.active":
         return (await this.hidden(app.openPath)) ? null : app.openPath;

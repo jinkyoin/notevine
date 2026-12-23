@@ -1,0 +1,8 @@
+{
+  "id": "format-selection",
+  "name": "선택 영역 서식 정리",
+  "version": "1.0.0",
+  "description": "편집기에서 고른 줄의 마크다운 표 열을 맞추거나 목록 기호를 '-'로 통일합니다. 명령 팔레트에서 실행하고 설정 > 단축키에서 단축키를 정할 수 있습니다.",
+  "author": "Notevine",
+  "permissions": ["read", "write"]
+}

@@ -1,0 +1,8 @@
+{
+  "id": "note-check",
+  "name": "노트 점검",
+  "version": "1.0.0",
+  "description": "폴더 안 노트에서 대상 노트가 없는 위키 링크, 빠진 필수 속성, 형식이 잘못된 날짜를 찾아 보여 줍니다. 점검한 노트는 고치지 않고, 쓰기 권한은 '노트 점검 설정' 노트를 저장할 때만 씁니다.",
+  "author": "Notevine",
+  "permissions": ["read", "write"]
+}

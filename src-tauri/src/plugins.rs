@@ -21,7 +21,6 @@ use crate::vault::Vault;
 pub const PERMISSIONS: [&str; 3] = ["read", "write", "network"];
 const MAX_SOURCE: u64 = 2 * 1024 * 1024;
 const SAMPLE_ID: &str = "hello-notevine";
-const TOC_ID: &str = "folder-toc";
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -214,9 +213,20 @@ pub fn source_in(common: &Path, v: &Vault, id: &str) -> AppResult<String> {
     Ok(fs::read_to_string(main)?)
 }
 
-/// 폴더 목차, kept as files of its own in the repository's `plugins/`.
-const TOC_MANIFEST: &str = include_str!("../../plugins/folder-toc/manifest.json");
-const TOC_MAIN: &str = include_str!("../../plugins/folder-toc/main.js");
+/// `(id, manifest.json, main.js)` of a plugin kept as files of its own in the repository's `plugins/`.
+macro_rules! bundled {
+    ($id:literal) => {
+        (
+            $id,
+            include_str!(concat!("../../plugins/", $id, "/manifest.json")),
+            include_str!(concat!("../../plugins/", $id, "/main.js")),
+        )
+    };
+}
+
+/// 폴더 목차, 선택 영역 서식 정리, 회의록 후속 작업, 노트 점검.
+const BUNDLED: [(&str, &str, &str); 4] =
+    [bundled!("folder-toc"), bundled!("format-selection"), bundled!("meeting-tasks"), bundled!("note-check")];
 
 const SAMPLE_MANIFEST: &str = r#"{
   "id": "hello-notevine",
@@ -257,7 +267,7 @@ notevine.commands.add({
 
 /// Puts the app's own plugins in the common folder (files already there are kept).
 pub fn create_samples_in(common: &Path) -> AppResult<()> {
-    for (id, manifest, main) in [(SAMPLE_ID, SAMPLE_MANIFEST, SAMPLE_MAIN), (TOC_ID, TOC_MANIFEST, TOC_MAIN)] {
+    for (id, manifest, main) in [(SAMPLE_ID, SAMPLE_MANIFEST, SAMPLE_MAIN)].into_iter().chain(BUNDLED) {
         let dir = common.join(id);
         fs::create_dir_all(&dir)?;
         for (name, text) in [("manifest.json", manifest), ("main.js", main)] {
@@ -459,7 +469,10 @@ mod tests {
         create_samples_in(common.path()).unwrap();
         assert_eq!(fs::read_to_string(&main).unwrap(), "// 내가 고침");
         let list = list_in(common.path(), &v).unwrap();
-        assert_eq!(list.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), [TOC_ID, SAMPLE_ID]);
+        assert_eq!(
+            list.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["folder-toc", "format-selection", SAMPLE_ID, "meeting-tasks", "note-check"]
+        );
         assert!(list.iter().all(|p| p.error.is_none() && p.permissions == ["read", "write"]));
     }
 }

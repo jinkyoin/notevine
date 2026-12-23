@@ -26,6 +26,11 @@ export function findNode(nodes: TreeNode[], path: string): TreeNode | undefined 
   return undefined;
 }
 
+/** Paths of every file that is not a note, in tree order. */
+export function otherFiles(nodes: TreeNode[]): string[] {
+  return nodes.flatMap((n) => (n.kind === "folder" ? otherFiles(n.children ?? []) : n.kind === "note" ? [] : [n.path]));
+}
+
 /** Number of notes under a folder, recursively. */
 export function countNotes(node: TreeNode): number {
   if (node.kind === "note") return 1;

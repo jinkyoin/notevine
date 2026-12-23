@@ -1,4 +1,4 @@
-// 폴더 목차: 폴더 안 노트를 링크한 "<폴더 이름> 목차" 노트를 만들고 새로 고친다.
+// 폴더 목차: 폴더 안 노트와 다른 파일(PDF, 엑셀, 그림 등)을 링크한 "<폴더 이름> 목차" 노트를 만들고 새로 고친다.
 // 두 표시(START, END) 사이만 다시 쓰고, 그 밖에 사용자가 쓴 글은 건드리지 않는다.
 
 const START = "<!-- 목차 시작 (이 표시 사이는 '폴더 목차' 플러그인이 다시 씁니다) -->";
@@ -9,6 +9,11 @@ const byName = new Intl.Collator("ko", { numeric: true });
 
 const parentOf = (path) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 const baseOf = (path) => path.slice(path.lastIndexOf("/") + 1);
+const isNote = (path) => /\.md$/i.test(path);
+/** What the app opens as a file. A link to a file without one would make a new note of that name. */
+const EXTENSION = /\.[a-z0-9]{1,8}$/i;
+/** Files Windows and Office leave behind. */
+const isLeftover = (path) => /^(?:~\$.*|desktop\.ini|thumbs\.db)$/i.test(baseOf(path));
 const titleOf = (path) => baseOf(path).replace(/\.md$/i, "");
 const tocName = (folder) => `${folder ? baseOf(folder) : TOP} 목차`;
 const tocPath = (folder) => (folder ? folder + "/" : "") + tocName(folder) + ".md";
@@ -26,12 +31,12 @@ function link(path, from) {
     const address = encodeURI(from ? path.slice(from.length + 1) : path).replace(/[()#[\]^|]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
     return `[${title.replace(/\[/g, "(").replace(/\]/g, ")")}](${address})`;
   }
-  // "v1.2" would read as a file name without .md.
-  const to = /\.[a-z0-9]{1,8}$/i.test(target) ? target + ".md" : target;
+  // "v1.2" would read as a file name without .md. Other files keep their extension.
+  const to = isNote(path) && EXTENSION.test(target) ? target + ".md" : target;
   return to === title ? `[[${title}]]` : `[[${to}|${title}]]`;
 }
 
-/** The folders below `folder` that hold notes, and the notes directly in it. */
+/** The folders below `folder` that hold notes or files, and those directly in it: notes first. */
 function childrenOf(paths, folder) {
   const prefix = folder ? folder + "/" : "";
   const notes = [];
@@ -43,7 +48,7 @@ function childrenOf(paths, folder) {
     if (slash < 0) notes.push(p);
     else folders.add(prefix + rest.slice(0, slash));
   }
-  notes.sort((a, b) => byName.compare(titleOf(a), titleOf(b)));
+  notes.sort((a, b) => isNote(b) - isNote(a) || byName.compare(titleOf(a), titleOf(b)));
   return { notes, folders: [...folders].sort((a, b) => byName.compare(baseOf(a), baseOf(b))) };
 }
 
@@ -64,7 +69,12 @@ function listLines(paths, folder, depth = 0, from = folder) {
   return lines;
 }
 
-const listPaths = async () => (await notevine.notes.list()).map((n) => n.path).filter((p) => /\.md$/i.test(p));
+/** Notes and other files. An app from before `files.list` gives notes only. */
+async function listPaths() {
+  const notes = (await notevine.notes.list()).map((n) => n.path).filter(isNote);
+  const files = notevine.files ? (await notevine.files.list()).map((f) => f.path) : [];
+  return [...notes, ...files.filter((p) => !isNote(p) && EXTENSION.test(p) && !isLeftover(p))];
+}
 
 /** Makes or updates the contents note of `folder`. `onlyMarked`: leave a note without the marks alone. */
 async function writeToc(folder, onlyMarked = false) {
@@ -121,7 +131,7 @@ const make = (folder) =>
       done === "made" ? `"${name}" 노트를 만들었습니다`
       : done === "updated" ? `"${name}" 노트를 새로 고쳤습니다`
       : done === "same" ? `"${name}" 노트는 이미 최신입니다`
-      : "이 폴더에는 링크할 노트가 없습니다",
+      : "이 폴더에는 링크할 노트나 파일이 없습니다",
     );
   });
 

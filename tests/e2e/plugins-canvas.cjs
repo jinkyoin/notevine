@@ -11,6 +11,12 @@ fs.mkdirSync(VAULT, { recursive: true });
 fs.writeFileSync(path.join(VAULT, "회의.md"), "# 회의\n\n주간 회의는 목요일 10시.\n");
 fs.writeFileSync(path.join(VAULT, "비밀.md"), "# 비밀\n\n#비공개 내용\n");
 
+// A folder with only a #비공개 note: a network plugin must not see the names of its files either.
+fs.mkdirSync(path.join(VAULT, "인사"));
+fs.writeFileSync(path.join(VAULT, "인사", "연봉.md"), "#비공개\n");
+fs.writeFileSync(path.join(VAULT, "인사", "연봉표.xlsx"), "x");
+fs.writeFileSync(path.join(VAULT, "안내.pdf"), "x");
+
 // A plugin that asks for nothing and tries to get out of its box.
 function plugin(id, permissions, main) {
   const d = path.join(VAULT, ".app", "plugins", id);
@@ -33,6 +39,8 @@ fetch("https://example.com/").then(() => "fetch:open", () => "fetch:blocked").th
 );
 plugin("nav", [], `setTimeout(() => { location.href = "https://example.com/"; }, 50);`);
 plugin("netreader", ["read", "network"], `notevine.notes.read("비밀.md").then(() => notevine.panel.set("<p>secret:open</p>"), (e) => notevine.panel.set("<p>secret:" + e.message + "</p>")).then(() => notevine.panel.show("비공개"));`);
+plugin("netfiles", ["read", "network"], `notevine.files.list().then((f) => notevine.panel.set("<p>" + f.map((x) => x.path).join(",") + "</p>")).then(() => notevine.panel.show("파일"));`);
+plugin("files", ["read"], `notevine.files.list().then((f) => notevine.panel.set("<p>" + f.map((x) => x.path).join(",") + "</p>")).then(() => notevine.panel.show("파일"));`);
 plugin("grower", ["read", "write"], `notevine.panel.show("늘어남");`);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -50,6 +58,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.waitForSelector(".main, .start-card");
   await page.evaluate((v) => window.__notevine.getState().openVault(v), VAULT);
   await page.waitForFunction(() => window.__notevine.getState().notes.length >= 2);
+  // After a reload the app opens the last folder by itself. Opening it once more meanwhile would close it under the plugins.
+  const reopened = () => page.waitForFunction((v) => window.__notevine?.getState().vault?.root === v && window.__notevine.getState().notes.length >= 2, VAULT);
   const api = (name, ...args) => page.evaluate(([n, a]) => window.__notevineApi[n](...a), [name, args]);
   const st = (fn, arg) => page.evaluate(fn, arg);
 
@@ -115,13 +125,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // ---------- plugins ----------
   await api("createSamplePlugins");
-  for (const id of ["hello-notevine", "probe", "nav", "netreader", "grower"]) await api("setPluginGrant", id, true);
+  for (const id of ["hello-notevine", "probe", "nav", "netreader", "netfiles", "files", "grower"]) await api("setPluginGrant", id, true);
   // A new version asks for more: what was granted no longer covers it.
   plugin("grower", ["read", "write", "network"], `notevine.panel.show("늘어남");`);
   await page.reload();
-  await page.waitForSelector(".main, .start-card");
-  await page.evaluate((v) => window.__notevine.getState().openVault(v), VAULT);
-  await page.waitForFunction(() => window.__notevine.getState().notes.length >= 2);
+  await reopened();
   await st(() => window.__notevine.getState().openNote("회의.md"));
   await page.waitForSelector('.plugin-panel[data-plugin="hello-notevine"] .plugin-body b');
   console.log("sample panel:", await page.locator('.plugin-panel[data-plugin="hello-notevine"]').innerText());
@@ -129,6 +137,11 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   console.log("probe panel:", (await page.locator('.plugin-panel[data-plugin="probe"] .plugin-body').innerHTML()));
   await page.waitForSelector('.plugin-panel[data-plugin="netreader"] p');
   console.log("netreader:", await page.locator('.plugin-panel[data-plugin="netreader"] .plugin-body').innerText());
+  for (const [id, sees] of [["files", true], ["netfiles", false]]) {
+    const names = await page.locator(`.plugin-panel[data-plugin="${id}"] .plugin-body p`).innerText();
+    if (!names.includes("안내.pdf") || names.includes("인사/연봉표.xlsx") !== sees) throw new Error(`${id} sees: ${names}`);
+    console.log(id + ":", names);
+  }
   console.log("grower (permission grew, so off):", await page.locator('.plugin-panel[data-plugin="grower"]').count());
   await sleep(500);
   console.log("frames:", page.frames().map((f) => f.url()).join(" | "));
@@ -156,11 +169,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await st(() => window.__notevine.getState().setModal(null));
 
   // Turning them off removes their panels and commands.
-  for (const id of ["hello-notevine", "probe", "nav", "netreader", "grower"]) await api("setPluginGrant", id, false);
+  for (const id of ["hello-notevine", "probe", "nav", "netreader", "netfiles", "files", "grower"]) await api("setPluginGrant", id, false);
   await page.reload();
-  await page.waitForSelector(".main, .start-card");
-  await page.evaluate((v) => window.__notevine.getState().openVault(v), VAULT);
-  await page.waitForFunction(() => window.__notevine.getState().notes.length >= 2);
+  await reopened();
   await sleep(500);
   console.log("after off: panels", await page.locator(".plugin-panel").count(), "frames", await page.locator(".plugin-frames iframe").count());
   console.log("errors:", errors);

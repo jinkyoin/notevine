@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TreeNode } from "../api";
-import { ancestors, baseName, countNotes, findNode, moveTargets, noteTitle, parentPath, remapPath, treeKeyAction } from "./tree";
+import { ancestors, baseName, countNotes, findNode, moveTargets, noteTitle, otherFiles, parentPath, remapPath, treeKeyAction } from "./tree";
 
 const tree: TreeNode[] = [
   {
@@ -21,6 +21,10 @@ const tree: TreeNode[] = [
     ],
   },
 ];
+
+describe("otherFiles", () => {
+  it("gives every file that is not a note, in subfolders too", () => expect(otherFiles(tree)).toEqual(["10 업무일지/첨부.png"]));
+});
 
 describe("moveTargets", () => {
   const folder = (path: string, children: TreeNode[] = []): TreeNode => ({ kind: "folder", path, name: path.split("/").pop()!, children }) as TreeNode;
