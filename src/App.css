@@ -754,11 +754,16 @@ button {
   flex: none;
   display: flex;
   align-items: baseline;
-  gap: 12px;
+  /* Beside a split pane the view buttons go to the next line, not under that pane. */
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding: 20px 24px 12px;
 }
 .folder-table-head h2 {
   margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 20px;
 }
 .folder-table-scroll {
@@ -819,8 +824,12 @@ button {
   background: var(--bg-hover);
 }
 
-.folder-table-head .fb-mode {
+.folder-table-tools {
+  display: flex;
+  align-items: center;
   align-self: center;
+  gap: 12px;
+  margin-left: auto;
 }
 
 /* 폴더 보기: 보드·캘린더·그래프 */
@@ -865,6 +874,21 @@ button {
   background: var(--bg-sidebar);
   border: 1px solid var(--border);
   border-radius: 8px;
+}
+/* Narrow, as beside a split pane (FR-EDT-07): columns go on below each other instead of out of sight. */
+.board {
+  container-type: inline-size;
+}
+@container (max-width: 700px) {
+  .board-cols {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
+    align-content: start;
+  }
+  .board-col {
+    min-width: 0;
+    max-height: 320px;
+  }
 }
 .board-col.drop {
   outline: 2px dashed var(--accent);

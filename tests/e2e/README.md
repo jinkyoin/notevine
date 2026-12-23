@@ -38,7 +38,7 @@ node tests/e2e/ai-login.cjs    # 로그아웃·미설치일 때 로그인 버튼
 | 영역 | 파일 |
 | --- | --- |
 | 편집기 | `callout`, `editor-drop`, `editor-top`, `embed`, `format-tip`, `ime-template`, `rich`, `tag-complete` |
-| 탭·창 | `tabs`, `split`, `sidebar-resize`, `menu-edge`, `tray`, `global-memo` |
+| 탭·창 | `tabs`, `split`, `split-views`, `sidebar-resize`, `menu-edge`, `tray`, `global-memo` |
 | 파일 트리·폴더 | `tree-drop`, `tree-link-drop`, `open-external`, `folder-colors`, `folder-table`, `folder-views` |
 | 기록 관리 | `preset-para`, `para-actions`, `para-guides`, `search-review-blocks` |
 | 첨부·설정 | `pdf-clip`, `pdf-nav`, `settings-extras`, `manual`, `web-clip-images` (페이지 주소를 주면 실제로 접속해 그림이 첨부로 받아지고 화면에 그려지는지 본다) |

@@ -55,17 +55,18 @@ export function FolderView({ folder }: { folder: string }) {
       <div className="folder-table-head">
         <h2 title={info ?? undefined}>{folder || tx("노트 폴더 전체")}</h2>
         {notes && mode !== "graph" && <span className="muted small">{tx("노트 {0}개", notes.rows.length)}</span>}
-        <span className="spacer" />
-        <div className="fb-mode" role="tablist" aria-label={tx("보기 방식")}>
-          {(Object.keys(MODE_LABEL) as FolderMode[]).map((m) => (
-            <button key={m} role="tab" aria-selected={m === mode} className={m === mode ? "on" : ""} onClick={() => setTableView(folder, m, { replace: true })}>
-              {MODE_LABEL[m]}
-            </button>
-          ))}
+        <div className="folder-table-tools">
+          <div className="fb-mode" role="tablist" aria-label={tx("보기 방식")}>
+            {(Object.keys(MODE_LABEL) as FolderMode[]).map((m) => (
+              <button key={m} role="tab" aria-selected={m === mode} className={m === mode ? "on" : ""} onClick={() => setTableView(folder, m, { replace: true })}>
+                {MODE_LABEL[m]}
+              </button>
+            ))}
+          </div>
+          <button className="icon-btn" title={tx("닫기 (Esc)")} aria-label={tx("폴더 보기 닫기")} onClick={() => setTableView(null)}>
+            ×
+          </button>
         </div>
-        <button className="icon-btn" title={tx("닫기 (Esc)")} aria-label={tx("폴더 보기 닫기")} onClick={() => setTableView(null)}>
-          ×
-        </button>
       </div>
       {info && <p className="muted small folder-info">{info}</p>}
       {mode === "graph" ? (
