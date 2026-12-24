@@ -356,7 +356,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// One-to-one case fold so folded positions line up with the original chars.
-fn fold(c: char) -> char {
+pub(crate) fn fold(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
 
@@ -367,7 +367,7 @@ fn find(hay: &[char], needle: &[char], from: usize) -> Option<usize> {
     hay[from..].windows(needle.len()).position(|w| w == needle).map(|p| p + from)
 }
 
-fn push_part(parts: &mut Vec<SnippetPart>, text: &str, hit: bool) {
+pub(crate) fn push_part(parts: &mut Vec<SnippetPart>, text: &str, hit: bool) {
     if text.is_empty() {
         return;
     }

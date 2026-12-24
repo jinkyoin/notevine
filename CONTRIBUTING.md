@@ -25,6 +25,7 @@ npm run tauri dev
 | `src-tauri/src/vault.rs` | 노트 폴더: 파일 읽기·원자적 저장·이름 변경·이동·삭제, 충돌 감지 |
 | `src-tauri/src/history.rs` | `.app/history.db` 버전 저장 (zstd, 5분 묶음) |
 | `src-tauri/src/index.rs`, `search.rs` | `.app/index.db` 인덱스와 검색 (FTS5 trigram) |
+| `src-tauri/src/pdf_text.rs`, `src/lib/pdfSearch.ts` | PDF 본문 검색: 글자는 화면의 pdfjs가 뽑고(`src/lib/fileText.ts`) Rust가 `.app/pdf-text-v1.db`에 두고 찾음 |
 | `src-tauri/src/parse.rs`, `rewrite.rs` | 마크다운에서 속성·태그·링크 추출, 이름 변경 시 링크 고쳐 쓰기 |
 | `src-tauri/src/watcher.rs` | 외부 변경 감시 |
 | `src-tauri/src/workspace.rs`, `extras.rs` | 설정·프리셋·템플릿, 히스토리 복원·비교, 첨부 |

@@ -10,6 +10,7 @@ import { requestStartClone } from "./lib/startClone";
 import type { FolderMode } from "./store";
 import { fetchAllWebImages } from "./webImageFetch";
 import { outlineCommands } from "./outlineCommands";
+import { usePdfSearch } from "./lib/pdfSearch";
 
 import { tx } from "./i18n";
 const st = () => useApp.getState();
@@ -67,6 +68,17 @@ export function registerAppCommands(): () => void {
       when: hasVault,
       run: () => {
         st().setPanels({ leftOpen: true });
+        st().focusSearch();
+      },
+    },
+    {
+      id: "search.pdf",
+      title: tx("PDF 본문 검색"),
+      keywords: tx("PDF 검색 찾기 본문 첨부 문서 쪽 페이지 search find"),
+      when: hasVault,
+      run: () => {
+        st().setPanels({ leftOpen: true });
+        usePdfSearch.getState().setOn(true);
         st().focusSearch();
       },
     },

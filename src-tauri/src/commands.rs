@@ -457,6 +457,7 @@ pub fn preview_move(state: State<AppState>, path: String, new_parent: String) ->
 #[tauri::command(async)]
 pub fn rebuild_index(state: State<AppState>) -> AppResult<usize> {
     let (store, root) = with_vault(&state, |v| Ok((v.store_dir(), v.root().to_path_buf())))?;
+    crate::pdf_text::remove_in(&store); // read again at the next PDF search
     Index::rebuild(&crate::index::file_in(&store), &root)
 }
 

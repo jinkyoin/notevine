@@ -327,6 +327,7 @@ pub fn place(root: &Path, local_base: &Path, drive: Option<DriveKind>) -> Placem
 
     let warning = move_history(&app, &local).err().map(|e| e.to_string());
     crate::index::remove_all_in(&app); // a cache; rebuilt in the new place
+    crate::pdf_text::remove_in(&app); // the same
     let tabs = app.join(WORKSPACE);
     if tabs.exists() && (local.join(WORKSPACE).exists() || fs::copy(&tabs, local.join(WORKSPACE)).is_ok()) {
         let _ = fs::remove_file(&tabs);

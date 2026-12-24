@@ -222,6 +222,40 @@ export interface SearchResult {
   took_ms: number;
 }
 
+/** A PDF as last seen on disk. */
+export interface PdfFile {
+  path: string;
+  mtime: number;
+  size: number;
+}
+
+/** What PDF search knows of the note folder's PDFs (FR-SRC-08). */
+export interface PdfScan {
+  total: number;
+  /** New or changed since their text was read. */
+  pending: PdfFile[];
+  /** Read, but without text (scans). */
+  empty: string[];
+  /** Only in OneDrive: not downloaded for the search. */
+  online_only: string[];
+}
+
+export interface PdfHit {
+  path: string;
+  /** 1-based. */
+  page: number;
+  /** The sentence around the match. */
+  parts: { text: string; hit: boolean }[];
+}
+
+export interface PdfSearchResult {
+  hits: PdfHit[];
+  /** Pages that match; `shown` of them are in `hits`. */
+  total: number;
+  shown: number;
+  took_ms: number;
+}
+
 export interface VaultConfig {
   preset_enabled: boolean;
   inbox_folder: string;
@@ -591,6 +625,11 @@ export const api = {
   linkMentionsText: (root: string, path: string, text: string, items: Pick<Mention, "path" | "line" | "at" | "text">[], withShort: boolean) =>
     invoke<PlannedLinks>("link_mentions_text", { root, path, text, items, withShort }),
   search: (query: SearchQuery) => invoke<SearchResult>("search", { query }),
+  /** FR-SRC-08: which PDFs of the note folder still need their text read. `root` as in `linkMentions`. */
+  pdfScan: (root: string) => invoke<PdfScan>("pdf_scan", { root }),
+  /** Keeps a PDF's text on this PC, one entry per page. False when the file changed meanwhile. */
+  pdfPutText: (root: string, file: PdfFile, pages: string[]) => invoke<boolean>("pdf_put_text", { root, ...file, pages }),
+  pdfSearch: (root: string, terms: string[]) => invoke<PdfSearchResult>("pdf_search", { root, terms }),
   propertyKeys: () => invoke<string[]>("property_keys"),
   folderTable: (folder: string) => invoke<FolderTable>("folder_table", { folder }),
   queryTable: (query: TableQuery) => invoke<TableResult>("query_table", { query }),

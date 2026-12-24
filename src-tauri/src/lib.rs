@@ -19,6 +19,7 @@ mod mcp;
 mod mentions;
 mod parse;
 mod paths;
+mod pdf_text;
 mod plugins;
 mod print;
 mod query_table;
@@ -286,6 +287,9 @@ pub fn run() {
             commands::delete_entry,
             commands::reveal_entry,
             commands::search,
+            pdf_text::cmd::pdf_scan,
+            pdf_text::cmd::pdf_put_text,
+            pdf_text::cmd::pdf_search,
             commands::property_keys,
             commands::folder_table,
             commands::query_table,
