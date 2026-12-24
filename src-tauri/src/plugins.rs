@@ -224,9 +224,15 @@ macro_rules! bundled {
     };
 }
 
-/// 폴더 목차, 선택 영역 서식 정리, 회의록 후속 작업, 노트 점검.
-const BUNDLED: [(&str, &str, &str); 4] =
-    [bundled!("folder-toc"), bundled!("format-selection"), bundled!("meeting-tasks"), bundled!("note-check")];
+/// 강조 상자 모아 보기, 폴더 목차, 선택 영역 서식 정리, 회의록 후속 작업, 노트 점검, LLMWiki 출처 점검.
+const BUNDLED: [(&str, &str, &str); 6] = [
+    bundled!("callout-list"),
+    bundled!("folder-toc"),
+    bundled!("format-selection"),
+    bundled!("meeting-tasks"),
+    bundled!("note-check"),
+    bundled!("source-check"),
+];
 
 const SAMPLE_MANIFEST: &str = r#"{
   "id": "hello-notevine",
@@ -471,8 +477,21 @@ mod tests {
         let list = list_in(common.path(), &v).unwrap();
         assert_eq!(
             list.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-            ["folder-toc", "format-selection", SAMPLE_ID, "meeting-tasks", "note-check"]
+            [
+                "callout-list",
+                "folder-toc",
+                "format-selection",
+                SAMPLE_ID,
+                "meeting-tasks",
+                "note-check",
+                "source-check"
+            ]
         );
-        assert!(list.iter().all(|p| p.error.is_none() && p.permissions == ["read", "write"]));
+        assert!(list.iter().all(|p| p.error.is_none()));
+        // 강조 상자 모아 보기 only reads.
+        assert!(
+            list.iter()
+                .all(|p| p.permissions == if p.id == "callout-list" { vec!["read"] } else { vec!["read", "write"] })
+        );
     }
 }

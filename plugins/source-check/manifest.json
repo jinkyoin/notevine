@@ -1,0 +1,8 @@
+{
+  "id": "source-check",
+  "name": "LLMWiki 출처 점검",
+  "version": "1.0.0",
+  "description": "정한 폴더의 위키 노트에서 빠진 출처, 끊긴 로컬 참조, 어디를 가리키는지 모호한 출처, 검토할 때가 된 노트를 찾아 보여 줍니다. 위키와 원본은 고치지 않고, 쓰기 권한은 '출처 점검 설정' 노트를 저장할 때만 씁니다.",
+  "author": "Notevine",
+  "permissions": ["read", "write"]
+}

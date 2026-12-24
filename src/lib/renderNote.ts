@@ -2,9 +2,9 @@
 // [[링크]]·![[그림]]·==강조==·#태그 같은 Notevine 문법을 더하고, 클릭 처리에 쓸 data-* 속성을 단다.
 // 결과는 신뢰하지 않는 HTML이므로 화면에 넣기 전에 반드시 정화(DOMPurify)한다.
 // 수식($…$, $$…$$)과 ```mermaid 블록은 원문만 data-* 속성에 담아 두고, 정화가 끝난 뒤 읽기 화면이 그린다.
-import { Marked, type TokenizerAndRendererExtension, type Tokens } from "marked";
+import { Marked, type Token, type TokenizerAndRendererExtension, type Tokens } from "marked";
 import { tx } from "../i18n";
-import { calloutHead } from "./callout";
+import { calloutHead, type CalloutHead } from "./callout";
 import { escapedBreaks } from "./cellBreak";
 import { computeTotals, displayCell, formatNumber, parseSheet } from "./sheet";
 import { evaluateSheet } from "./sheetFormula";
@@ -275,12 +275,9 @@ function makeMarked() {
       },
       // "> [!중요] 제목": a colored box (see callout.ts) instead of a plain quote.
       blockquote({ tokens }) {
-        const first = tokens[0];
-        if (first?.type !== "paragraph") return false;
-        const line = (first as Tokens.Paragraph).text.split("\n")[0];
-        const head = calloutHead(line);
-        if (!head) return false;
-        const rest = (first as Tokens.Paragraph).text.slice(line.length + 1);
+        const callout = quoteCallout(tokens);
+        if (!callout) return false;
+        const { head, rest } = callout;
         const body = this.parser.parse([...(rest.trim() ? m.lexer(rest) : []), ...tokens.slice(1)]);
         const title = head.title ? (m.parseInline(head.title, { async: false }) as string) : esc(head.type.label);
         const { kind, icon } = head.type;
@@ -317,6 +314,68 @@ function makeMarked() {
 }
 
 const marked = makeMarked();
+
+/** The callout a quote is drawn as, with the text of its first paragraph after the marker's line; null for a plain quote. */
+function quoteCallout(tokens: Token[]): { head: CalloutHead; rest: string } | null {
+  const first = tokens[0];
+  if (first?.type !== "paragraph") return null;
+  const { text } = first as Tokens.Paragraph;
+  const line = text.split("\n")[0];
+  const head = calloutHead(line);
+  return head && { head, rest: text.slice(line.length + 1) };
+}
+
+/** A callout of a note, for plugins (FR-EXT-02). */
+export interface NoteCallout {
+  /** The type's name as the app shows it: an unknown `[!abc]` is a "참고". */
+  type: string;
+  /** Its CSS class is `callout-<kind>`, which has the type's color. */
+  kind: string;
+  icon: string;
+  /** Written after the marker, or "". */
+  title: string;
+  /** What is in the box below its first line, as written, without the `>` marks. */
+  text: string;
+  /** The title and the text as the read view draws them: not sanitized yet. */
+  titleHtml: string;
+  html: string;
+  /** 1-based line of the marker. */
+  line: number;
+}
+
+/** The callouts the read view draws, in order, also those inside lists and other callouts. */
+export function noteCallouts(text: string): NoteCallout[] {
+  if (!text.includes("[!")) return [];
+  const front = FRONTMATTER.exec(text)?.[0] ?? "";
+  const lines = (s: string) => s.split("\n").length - 1;
+  const out: NoteCallout[] = [];
+  // A block's raw texts, put together, are the lines it is written on, without the marks around it.
+  const walk = (tokens: Token[], start: number) => {
+    let line = start;
+    for (const t of tokens) {
+      if (t.type === "blockquote") {
+        const q = t as Tokens.Blockquote;
+        const callout = quoteCallout(q.tokens);
+        if (callout) {
+          const { head, rest } = callout;
+          const { label, kind, icon } = head.type;
+          const html = marked.parser([...(rest.trim() ? marked.lexer(rest) : []), ...q.tokens.slice(1)]);
+          out.push({ type: label, kind, icon, title: head.title, text: q.text.split("\n").slice(1).join("\n").trim(), titleHtml: inlineToHtml(head.title), html, line });
+        }
+        walk(q.tokens, line);
+      } else if (t.type === "list") {
+        let at = line;
+        for (const item of (t as Tokens.List).items) {
+          walk(item.tokens, at);
+          at += lines(item.raw);
+        }
+      }
+      line += lines(t.raw);
+    }
+  };
+  walk(marked.lexer(text.slice(front.length)), 1 + lines(front));
+  return out;
+}
 
 /** A table cell's text → HTML (not yet sanitized), formatted as the read view formats it (FR-EDT-15). */
 export function inlineToHtml(text: string): string {

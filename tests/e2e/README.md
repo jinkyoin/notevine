@@ -10,6 +10,7 @@ node tests/e2e/link-candidates.cjs [스크린샷 폴더] # 연결 후보 모아 
 node tests/e2e/graph-focus.cjs [스크린샷 폴더] # 그래프에서 고른 폴더 강조
 node tests/e2e/right-panel.cjs [스크린샷 폴더] # 오른쪽 패널의 탭과 접기
 node tests/e2e/bundled-plugins.cjs [스크린샷 폴더] # 노트 점검, 회의록 후속 작업, 선택 영역 서식 정리
+node tests/e2e/collect-plugins.cjs [스크린샷 폴더] # 강조 상자 모아 보기, LLMWiki 출처 점검
 node tests/e2e/callout-types.cjs [스크린샷 폴더] # 강조 상자 종류 더하기·고치기·지우기
 node tests/e2e/ai-edits.cjs [폴더] [모델]          # AI 노트 작업 (이 PC의 Ollama로 실제 제안, 노트는 PC 밖으로 안 나감)
 node tests/e2e/english-backup.cjs [폴더]            # 영어 화면, Git 백업

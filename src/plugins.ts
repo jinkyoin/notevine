@@ -8,6 +8,8 @@ import { create } from "zustand";
 import DOMPurify from "dompurify";
 import { api, errorMessage, type PluginInfo, type PluginPermission } from "./api";
 import { registerCommands } from "./commands";
+import { CALLOUTS, customCallouts } from "./lib/callout";
+import { noteCallouts } from "./lib/renderNote";
 import { revealPlugin } from "./lib/rightPanel";
 import { useApp } from "./store";
 import { ancestors, otherFiles } from "./lib/tree";
@@ -32,6 +34,8 @@ const NEEDS: Record<string, PluginPermission | null> = {
   "notes.list": "read",
   "notes.read": "read",
   "notes.active": "read",
+  "notes.callouts": "read",
+  "notes.calloutTypes": "read",
   "files.list": "read",
   "editor.selection": "read",
   "notes.write": "write",
@@ -139,6 +143,8 @@ const BOOTSTRAP = `
       list: () => call("notes.list"),
       read: (path) => call("notes.read", String(path)),
       active: () => call("notes.active"),
+      callouts: (path) => call("notes.callouts", String(path)),
+      calloutTypes: () => call("notes.calloutTypes"),
       write: (path, text) => call("notes.write", String(path), String(text)),
       create: (folder, name, text) => call("notes.create", String(folder || ""), String(name), String(text || "")),
     },
@@ -161,13 +167,28 @@ function frameDoc(source: string): string {
   return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}"><script>${BOOTSTRAP}</script><script>${code}\n</script>`;
 }
 
-const PANEL_TAGS = ["div", "p", "span", "b", "strong", "i", "em", "u", "s", "small", "br", "hr", "ul", "ol", "li", "h3", "h4", "h5", "code", "pre", "blockquote", "table", "thead", "tbody", "tr", "th", "td", "button", "input", "textarea", "select", "option", "label"];
+const PANEL_TAGS = ["div", "p", "span", "b", "strong", "i", "em", "u", "s", "small", "br", "hr", "ul", "ol", "li", "h3", "h4", "h5", "code", "pre", "mark", "del", "blockquote", "table", "thead", "tbody", "tr", "th", "td", "button", "input", "textarea", "select", "option", "label"];
 const PANEL_ATTRS = ["class", "title", "data-action", "data-arg", "name", "value", "placeholder", "type", "checked", "selected", "rows", "colspan", "rowspan", "disabled"];
 
 /** A plugin's panel HTML with only plain markup: no scripts, styles, links or anything that loads. */
 export function cleanPanelHtml(html: string): string {
   return DOMPurify.sanitize(html, { ALLOWED_TAGS: PANEL_TAGS, ALLOWED_ATTR: PANEL_ATTRS, ALLOW_DATA_ATTR: false });
 }
+
+const FIELDS = ["button", "input", "textarea", "select", "option", "label"];
+
+/** Note text drawn for a panel: nothing in it to press or load. A task's box and a picture become words. */
+export function noteHtmlForPanel(html: string): string {
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  t.content.querySelectorAll("input.task").forEach((el) => el.replaceWith(el.hasAttribute("checked") ? "☑" : "☐"));
+  t.content.querySelectorAll<HTMLElement>("[data-embed]").forEach((el) => el.replaceWith(`[${el.getAttribute("alt") || el.dataset.embed}]`));
+  return DOMPurify.sanitize(t.innerHTML, { ALLOWED_TAGS: PANEL_TAGS.filter((x) => !FIELDS.includes(x)), ALLOWED_ATTR: ["class", "title", "colspan", "rowspan"], ALLOW_DATA_ATTR: false });
+}
+
+/** The callouts of a note as plugins get them. */
+export const calloutsForPlugin = (text: string) => noteCallouts(text).map((c) => ({ ...c, titleHtml: noteHtmlForPanel(c.titleHtml), html: noteHtmlForPanel(c.html) }));
+export const calloutTypesForPlugin = () => [...CALLOUTS, ...customCallouts()].map(({ label, kind, icon }) => ({ type: label, kind, icon }));
 
 const PRIVATE_HIDDEN = () => tx("#비공개 노트는 인터넷 접속 권한이 있는 플러그인에 보여 주지 않습니다");
 
@@ -330,13 +351,17 @@ class PluginHost {
       }
       case "notes.active":
         return (await this.hidden(app.openPath)) ? null : app.openPath;
+      case "notes.calloutTypes":
+        return calloutTypesForPlugin();
+      case "notes.callouts":
       case "notes.read": {
         const path = str(0);
         // Notes only: not `.git/config`, not settings, not another spelling of a #비공개 note's path.
         if (!(await isNote(path))) throw new Error(tx("없는 노트입니다: {0}", path));
         if (await this.hidden(path)) throw new Error(PRIVATE_HIDDEN());
         if (path === app.openPath) await app.flushEditor();
-        return api.readNote(path);
+        const text = await api.readNote(path);
+        return method === "notes.read" ? text : calloutsForPlugin(text);
       }
       case "editor.selection": {
         const path = app.openPath;

@@ -1,8 +1,10 @@
 // 앱에 넣어 배포하는 플러그인(plugins/*, FR-EXT-02)을 가짜 notevine으로 돌리는 테스트 도우미.
 
+import { calloutsForPlugin, calloutTypesForPlugin } from "../plugins";
+
 type Values = Record<string, string | boolean>;
 
-export function runPlugin(code: string, files: Record<string, string>, opts: { active?: string | null; aliases?: Record<string, string[]>; selection?: string } = {}) {
+export function runPlugin(code: string, files: Record<string, string>, opts: { active?: string | null; aliases?: Record<string, string[]>; selection?: string; others?: string[] } = {}) {
   const commands: Record<string, () => Promise<unknown>> = {};
   const events: Record<string, (p: string | null) => Promise<unknown>> = {};
   const menu: Record<string, (f: string) => Promise<unknown>> = {};
@@ -26,6 +28,9 @@ export function runPlugin(code: string, files: Record<string, string>, opts: { a
         return files[p];
       },
       active: async () => state.active,
+      // As the app answers them (src/plugins.ts).
+      callouts: async (p: string) => calloutsForPlugin(await notevine.notes.read(p)),
+      calloutTypes: async () => calloutTypesForPlugin(),
       write: async (p: string, t: string) => void (files[p] = t),
       create: async (f: string, n: string, t: string) => {
         const path = `${f ? f + "/" : ""}${n}.md`;
@@ -34,6 +39,7 @@ export function runPlugin(code: string, files: Record<string, string>, opts: { a
         return path;
       },
     },
+    files: { list: async () => (opts.others ?? []).map((path) => ({ path })) },
     editor: { selection: async () => state.selection, insert: async (t: string) => void (state.inserted = t) },
     panel: { show: async () => {}, set: async (h: string) => void (html = h), onAction: (f: typeof act) => void (act = f) },
     ui: { toast: async (t: string) => void toasts.push(t) },
@@ -58,7 +64,7 @@ export function runPlugin(code: string, files: Record<string, string>, opts: { a
     values,
     html: () => html,
     last: () => toasts[toasts.length - 1],
-    act: (action: string, changed: Values = {}) => act(action, undefined, { ...values(), ...changed }),
+    act: (action: string, changed: Values = {}, arg?: string) => act(action, arg, { ...values(), ...changed }),
   };
 }
 

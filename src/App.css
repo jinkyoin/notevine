@@ -3221,25 +3221,73 @@ textarea.ai-instructions {
 .fb-callout .callout-icon {
   top: 0;
 }
-.note-view .callout {
+.note-view .callout,
+.plugin-body div.callout {
   margin: 0.8em 0;
   padding: 8px 16px;
   border-left: 3px solid var(--co);
   border-radius: 4px;
   background: color-mix(in srgb, var(--co) 9%, transparent);
 }
-.note-view .callout-title {
+.note-view .callout-title,
+.plugin-body .callout-title {
   font-weight: 600;
   color: var(--co);
 }
-.note-view .callout-body {
+.note-view .callout-body,
+.plugin-body .callout-body {
   margin-top: 4px;
 }
-.note-view .callout-body > :first-child {
+.note-view .callout-body > :first-child,
+.plugin-body .callout-body > :first-child {
   margin-top: 0;
 }
-.note-view .callout-body > :last-child {
+.note-view .callout-body > :last-child,
+.plugin-body .callout-body > :last-child {
   margin-bottom: 0;
+}
+/* 강조 상자 모아 보기 플러그인: 좁은 패널에 맞게. */
+.plugin-body div.callout {
+  margin: 8px 0;
+  padding: 8px 12px;
+}
+.plugin-body .callout-title small {
+  margin-left: 4px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.plugin-body .callout-body :is(ul, ol) {
+  margin: 4px 0;
+  padding-left: 20px;
+}
+.plugin-body .callout-body :is(h3, h4, h5) {
+  margin: 4px 0;
+  font-size: 1em;
+}
+.plugin-body .callout-body pre {
+  overflow: auto;
+}
+.plugin-body .callout-body mark {
+  background: rgba(250, 204, 21, 0.4);
+  color: inherit;
+}
+/* 긴 본문은 [본문 모두 보기]를 누를 때까지 여기까지만 보인다. */
+.plugin-body .callout-body.cut {
+  max-height: 160px;
+  overflow: hidden;
+}
+.plugin-body button.callout {
+  color: var(--co);
+  border-color: color-mix(in srgb, var(--co) 40%, transparent);
+  background: color-mix(in srgb, var(--co) 9%, transparent);
+}
+.plugin-body button.callout.on {
+  color: #fff;
+  background: var(--co);
+}
+.plugin-body button.callout:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 .cm-editor .cm-line.cm-callout {
   border-left-color: var(--co);

@@ -33,7 +33,7 @@ npm run tauri dev
 | `src-tauri/src/git_net.rs` | 원격과 통신하는 Git(clone·fetch·push) 실행: 진행이 없거나 로그인을 마치지 않으면 끝낸다 |
 | `src-tauri/src/backup.rs`, `trust.rs` | Git 백업, 받은 노트 폴더가 이 PC에서 스스로 정하지 못하게 하는 허락 기록 |
 | `src-tauri/src/plugins.rs`, `src/plugins.ts` | 플러그인 찾기, 샌드박스 프레임과 권한 확인 |
-| `plugins/` | 앱에 넣어 배포하는 플러그인: 폴더 목차(`folder-toc`), 노트 점검(`note-check`), 회의록 후속 작업(`meeting-tasks`), 선택 영역 서식 정리(`format-selection`). [예시 플러그인 넣기]로 설치 |
+| `plugins/` | 앱에 넣어 배포하는 플러그인: 폴더 목차(`folder-toc`), 노트 점검(`note-check`), 회의록 후속 작업(`meeting-tasks`), 선택 영역 서식 정리(`format-selection`), 강조 상자 모아 보기(`callout-list`), LLMWiki 출처 점검(`source-check`). [예시 플러그인 넣기]로 설치 |
 | `src-tauri/src/web.rs`, `canvas.rs`, `tray.rs`, `recent.rs`, `paths.rs` | 웹 페이지 클립, 캔버스 파일, 트레이, 최근 노트 폴더, 경로 규칙 |
 | `src-tauri/src/commands.rs` ↔ `src/api.ts` | Tauri 명령과 그 TypeScript 래퍼 (이름·인자를 함께 바꿀 것) |
 | `src/editor/` | CodeMirror 6 확장: 라이브 미리보기, 위키링크, 첨부, frontmatter 접기 |
