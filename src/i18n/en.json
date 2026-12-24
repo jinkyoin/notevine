@@ -1270,5 +1270,9 @@
  "\"{0}\" 종류 고치기": "Edit type \"{0}\"",
  "고치기·지우기": "Edit or remove",
  "+ 종류 추가…": "+ Add type…",
- "이름": "Name"
+ "이름": "Name",
+ "링크": "Links",
+ "기록": "History",
+ "속성과 목차": "Properties and contents",
+ "노트를 열면 여기에 보입니다.": "Open a note to see this."
 }

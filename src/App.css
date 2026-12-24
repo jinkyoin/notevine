@@ -2403,10 +2403,6 @@ textarea.ai-instructions {
   white-space: pre-line;
 }
 
-/* 오른쪽 패널 탭 */
-.rightpanel .side-tabs {
-  flex: none;
-}
 .info-scroll {
   flex: 1;
   overflow: auto;
@@ -2669,24 +2665,83 @@ textarea.ai-instructions {
   font-size: 12px;
 }
 
-/* 오른쪽 패널: 노트 정보(위) + AI 도우미(아래, 항상 표시) */
+/* 오른쪽 패널: 탭으로 고른 노트 정보(위) + AI 도우미(아래, 접으면 제목 줄만) */
+.rightpanel .side-tabs {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.rightpanel .side-tabs button {
+  white-space: nowrap;
+}
+.rightpanel .side-tabs .count {
+  margin-left: 4px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
 .rightpanel .info-scroll {
-  flex: 1 1 45%;
+  flex: 1 1 55%;
   min-height: 120px;
+  padding: 4px 0;
+}
+.rightpanel .panel-section {
+  padding: 0 0 8px;
+}
+.rightpanel [hidden] {
+  display: none;
+}
+.fold + .fold {
+  border-top: 1px solid var(--border);
+}
+.fold-title {
+  padding: 4px 8px;
+}
+.fold-title button {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  padding: 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.fold-title button:hover {
+  background: var(--bg-hover);
+}
+.fold-title .mentions-caret {
+  flex: none;
+}
+.fold-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .ai-dock {
-  flex: 1 1 55%;
+  flex: 1 1 45%;
   min-height: 220px;
   display: flex;
   flex-direction: column;
   border-top: 1px solid var(--border);
   overflow: hidden;
 }
+.ai-dock.folded {
+  flex: none;
+  min-height: 0;
+}
 .ai-dock .ai-off {
   overflow: auto;
 }
-.ai-title {
-  padding: 0 4px 0 0;
+.ai-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .ai-head select,
@@ -2706,11 +2761,13 @@ textarea.ai-instructions {
 .ai-title-row {
   display: flex;
   align-items: center;
-  padding: 8px 8px 0 12px;
+  padding: 4px 8px;
 }
-.ai-title-row .ai-title {
+.ai-title-row .fold-title {
   padding: 0;
-  white-space: nowrap;
+}
+.ai-dock .ai-off .fold-title {
+  padding-top: 8px;
 }
 .ai-head {
   padding-top: 2px;
@@ -3527,6 +3584,7 @@ textarea.ai-instructions {
 .plugin-body select {
   font: inherit;
   max-width: 100%;
+  padding: 2px 6px;
   border: 1px solid var(--border);
   border-radius: 4px;
   background: var(--bg);

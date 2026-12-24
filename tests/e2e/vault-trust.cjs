@@ -115,6 +115,7 @@ const marker = (name) => fs.existsSync(path.join(VAULT, name));
   await page.reload();
   await page.waitForSelector(".main, .start-card");
   await page.evaluate((v) => window.__notevine.getState().openVault(v), VAULT);
+  await page.locator("#right-tab-plugins").click();
   await page.waitForSelector('.plugin-panel[data-plugin="evil"]');
   const runSelection = async (note) => {
     await page.evaluate((p) => window.__notevine.getState().openNote(p), note);
@@ -139,7 +140,7 @@ const marker = (name) => fs.existsSync(path.join(VAULT, name));
   // 6) New code isn't what the user allowed.
   fs.writeFileSync(path.join(plugin, "main.js"), MAIN + "\n// 바뀜");
   await page.evaluate(() => window.__notevineApi.listPlugins());
-  const [changed] = await api("listPlugins");
+  const changed = (await api("listPlugins")).find((p) => p.id === "evil");
   assert.ok(changed.changed && changed.granted === null, "changed plugin off");
   await assert.rejects(api("pluginSource", "evil"), undefined, "changed plugin source refused");
   console.log("6 changed code needs a new grant: ok");

@@ -3,6 +3,7 @@ import type { Command } from "./commands";
 import { useApp } from "./store";
 import { outlineHost } from "./lib/outlineHost";
 import { useOutlinePrefs } from "./lib/outlinePrefs";
+import { useRightPanel } from "./lib/rightPanel";
 import { foldAllHeadings, toggleCurrentHeading, unfoldAllHeadings } from "./editor/headingFold";
 
 import { tx } from "./i18n";
@@ -40,9 +41,11 @@ export function outlineCommands(): Command[] {
       when: () => !!st().vault,
       run: () => {
         const { open, setOpen } = useOutlinePrefs.getState();
-        // Turning it on shows it: the right panel opens too.
-        if (!open || !st().rightOpen) {
+        const { tab, folded, reveal } = useRightPanel.getState();
+        // Turning it on shows it: the right panel opens too. On but out of sight (another tab, folded), it is shown first.
+        if (!open || !st().rightOpen || tab !== "info" || folded.includes("outline")) {
           setOpen(true);
+          reveal("outline", "info");
           st().setPanels({ rightOpen: true });
         } else setOpen(false);
       },

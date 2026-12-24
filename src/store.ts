@@ -50,6 +50,7 @@ import { liveEditors, openingEditors, type LiveEditor } from "./lib/liveEditors"
 import { boardsFailed, canvasSaveFailures, canvasSavesSettled, queueCanvasSave } from "./lib/canvasSaves";
 import { saveKeptBoards } from "./lib/keptBoards";
 import { useAi } from "./aiStore";
+import { useRightPanel } from "./lib/rightPanel";
 import { markVaultClosing, vaultHoldReason } from "./lib/vaultHold";
 
 import { dateLocale, tx } from "./i18n";
@@ -1208,6 +1209,7 @@ export const useApp = create<AppStore>((set, get) => {
 
     focusAi() {
       set({ rightOpen: true });
+      useRightPanel.getState().reveal("ai");
       // After the panel renders.
       setTimeout(() => document.querySelector<HTMLTextAreaElement>(".ai-input textarea")?.focus(), 0);
     },

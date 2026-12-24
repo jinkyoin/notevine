@@ -8,6 +8,7 @@ import { create } from "zustand";
 import DOMPurify from "dompurify";
 import { api, errorMessage, type PluginInfo, type PluginPermission } from "./api";
 import { registerCommands } from "./commands";
+import { revealPlugin } from "./lib/rightPanel";
 import { useApp } from "./store";
 import { ancestors, otherFiles } from "./lib/tree";
 
@@ -108,7 +109,10 @@ const BOOTSTRAP = `
         const p = pending.get(m.reply);
         pending.delete(m.reply);
         if (p) m.ok ? p.resolve(m.value) : p.reject(new Error(m.error));
-      } else if (m.type === "command") await commands.get(m.id)?.();
+      } else if (m.type === "command") {
+        try { await commands.get(m.id)?.(); }
+        finally { parent.postMessage({ nv: 1, id: 0, method: "command-done", args: [] }, "*"); }
+      }
       else if (m.type === "folder-item") await folderItems.get(m.id)?.(m.folder);
       else if (m.type === "event") for (const fn of events.get(m.event) || []) await fn(m.payload);
       else if (m.type === "action" && actionHandler) await actionHandler(m.action, m.arg, m.values);
@@ -181,6 +185,8 @@ class PluginHost {
   private perms: Set<PluginPermission>;
   private unregister: (() => void)[] = [];
   readonly events = new Set<string>();
+  /** Commands the user ran that have not finished. */
+  private running = 0;
 
   constructor(
     readonly info: PluginInfo,
@@ -248,6 +254,7 @@ class PluginHost {
   }
 
   async handle(id: number, method: string, args: unknown[]) {
+    if (method === "command-done") return void (this.running = Math.max(0, this.running - 1));
     if (method === "error") return this.fail(String(args[0]));
     const reply = (ok: boolean, value?: unknown, error?: string) => id && this.send({ reply: id, ok, value, error });
     try {
@@ -274,7 +281,10 @@ class PluginHost {
               title: `${this.info.name}: ${str(1)}`,
               keywords: tx("플러그인 plugin {0}", pid),
               when: () => !!useApp.getState().vault,
-              run: () => this.send({ type: "command", id: cid }),
+              run: () => {
+                this.running++;
+                this.send({ type: "command", id: cid });
+              },
             },
           ]),
         );
@@ -290,6 +300,8 @@ class PluginHost {
         return null;
       case "panel.set":
         usePlugins.setState((s) => ({ panels: { ...s.panels, [pid]: { title: s.panels[pid]?.title ?? this.info.name, html: cleanPanelHtml(str(0)) } } }));
+        // What a command shows there must not stay behind another tab; what changes by itself (a note opened, saved) does.
+        if (this.running) revealPlugin(pid);
         return null;
       case "panel.hide": {
         const { [pid]: _gone, ...rest } = usePlugins.getState().panels;

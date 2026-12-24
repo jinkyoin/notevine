@@ -7,6 +7,8 @@ import { currentItem, outlineItems, pairByLine, sameOutline, type OutlineItem } 
 import { renderedHeadings } from "../lib/renderNote";
 import { pinnedHeight, readHeadings, useOutlineHost, type OutlineHost } from "../lib/outlineHost";
 import { useOutlinePrefs } from "../lib/outlinePrefs";
+import { useRightPanel } from "../lib/rightPanel";
+import { PanelFold } from "./PanelFold";
 
 import { tx } from "../i18n";
 
@@ -135,6 +137,8 @@ export function OutlinePanel() {
   }, [host, items, readMode, live]);
 
   // Keep the shown heading in sight inside the list (only the list scrolls, not the panel).
+  // Behind another tab or folded, the list has no size: looked at again when it is back.
+  const shown = useRightPanel((s) => s.tab === "info" && !s.folded.includes("outline"));
   const list = useRef<HTMLUListElement>(null);
   useEffect(() => {
     const ul = list.current;
@@ -142,7 +146,7 @@ export function OutlinePanel() {
     if (!ul || !li) return;
     if (li.offsetTop < ul.scrollTop) ul.scrollTop = li.offsetTop;
     else if (li.offsetTop + li.offsetHeight > ul.scrollTop + ul.clientHeight) ul.scrollTop = li.offsetTop + li.offsetHeight - ul.clientHeight;
-  }, [cur, items]);
+  }, [cur, items, shown]);
 
   // A row is drawn again only when its own text or mark changes (1,000 headings stay cheap).
   const state = useRef({ host, items, readMode });
@@ -154,10 +158,7 @@ export function OutlinePanel() {
 
   if (!live || !host) return null;
   return (
-    <section className="panel-section outline-panel" aria-label={tx("목차")}>
-      <h3 className="panel-heading">
-        {tx("목차")} <span className="count">{items.length}</span>
-      </h3>
+    <PanelFold id="outline" title={tx("목차")} count={items.length} className="outline-panel">
       {items.length === 0 ? (
         <p className="muted small pad">{tx("이 노트에는 제목(#)이 없습니다.")}</p>
       ) : (
@@ -167,7 +168,7 @@ export function OutlinePanel() {
           ))}
         </ul>
       )}
-    </section>
+    </PanelFold>
   );
 }
 

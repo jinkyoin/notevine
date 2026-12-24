@@ -69,11 +69,10 @@ w("화면 설계 회의록 1027.md", "회의록 본문\n");
 
   // 3) properties panel
   await page.evaluate(() => window.__notevine.getState().openNote("20 아이디어/업무개선 아이디어.md"));
+  await page.locator("#right-tab-info").click();
   await page.waitForSelector(".prop-row");
   console.log("props:", await page.$$eval(".prop-row .prop-key", (els) => els.map((e) => e.textContent)));
-  const status = page.locator(".prop-row:has(.prop-key:text-is('status')) input");
-  await status.fill("진행");
-  await status.press("Enter");
+  await page.locator(".prop-row:has(.prop-key:text-is('status')) select").selectOption("진행");
   await page.fill(".prop-row.t-list .chip-input", "회고");
   await page.press(".prop-row.t-list .chip-input", "Enter");
   await page.fill(".prop-add input", "due");

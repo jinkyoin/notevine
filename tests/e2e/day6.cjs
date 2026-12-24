@@ -121,6 +121,7 @@ const ymd = `${today.getFullYear()}-${p2(today.getMonth() + 1)}-${p2(today.getDa
   await sleep(1000);
   const items = await page.$$eval(".hist-item", (els) => els.map((e) => e.textContent));
   console.log("history items:", items);
+  await page.locator("#right-tab-history").click();
   await page.click(".hist-item >> nth=-1"); // oldest
   await page.waitForSelector(".version-view");
   await page.click(".vv-modes button >> text=현재와 비교");

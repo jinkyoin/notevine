@@ -1,4 +1,4 @@
-// SCR-02 메인 화면: 상단바 + 왼쪽 사이드바(파일·검색·아이디어) + 편집기 + 오른쪽 패널(속성·목차·백링크·히스토리).
+// SCR-02 메인 화면: 상단바 + 왼쪽 사이드바(파일·검색·아이디어) + 편집기 + 오른쪽 패널(RightPanel).
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { listen } from "@tauri-apps/api/event";
@@ -13,19 +13,15 @@ import { api, errorMessage } from "../api";
 import { Explorer } from "./Explorer";
 import { Editor } from "./Editor";
 import { TabBar } from "./TabBar";
-import { Backlinks } from "./Backlinks";
-import { OutlinePanel } from "./OutlinePanel";
 import { RelocateDialog } from "./RelocateDialog";
 import { SearchPanel } from "./SearchPanel";
 import { TaskList } from "./TaskList";
 import { QuickOpen } from "./QuickOpen";
-import { PropertiesPanel } from "./PropertiesPanel";
-import { HistoryPanel } from "./HistoryPanel";
 import { FolderView } from "./FolderView";
 import { SplitPane } from "./SplitPane";
 // Not in the PdfView chunk: loaded later, it would come after App.css and win over its rules.
 import { PanelResizer } from "./PanelResizer";
-import { PluginPanels } from "./PluginPanels";
+import { RightPanel } from "./RightPanel";
 import { usePluginHost } from "../plugins";
 import { checkForUpdate } from "../updates";
 import { IdeaBoard } from "./IdeaBoard";
@@ -33,7 +29,6 @@ import { CommandPalette } from "./CommandPalette";
 import { QuickMemo } from "./QuickMemo";
 import { TemplatePicker } from "./TemplatePicker";
 import { autoBackupDue, CHECK_MINUTES } from "../lib/autoBackup";
-import { AiPanel } from "./AiPanel";
 import { AiPreview, AiSendConfirm } from "./AiDialogs";
 import { AiEdits } from "./AiEdits";
 import { AreaBoundary } from "./ErrorBoundary";
@@ -365,28 +360,7 @@ export function MainLayout() {
             </AreaBoundary>
           )}
         </main>
-        {rightOpen && (
-          <aside className="rightpanel">
-            <PanelResizer side="right" />
-            {/* Note info on top, the AI assistant always below it (SCR-18). */}
-            <div className="info-scroll">
-              <AreaBoundary resetKey={openPath}>
-                {openPath && <PropertiesPanel />}
-                <OutlinePanel />
-                <Backlinks />
-                <HistoryPanel />
-              </AreaBoundary>
-              <AreaBoundary>
-                <PluginPanels />
-              </AreaBoundary>
-            </div>
-            <div className="ai-dock">
-              <AreaBoundary>
-                <AiPanel />
-              </AreaBoundary>
-            </div>
-          </aside>
-        )}
+        {rightOpen && <RightPanel />}
       </div>
       <RelocateDialog />
       <QuickOpen />

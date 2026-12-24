@@ -44,10 +44,9 @@ export function useVersions(path: string | null): VersionMeta[] {
   return versions;
 }
 
-export function HistoryPanel() {
+export function HistoryPanel({ versions }: { versions: VersionMeta[] }) {
   const openPath = useApp((s) => s.openPath);
   const setVersionView = useApp((s) => s.setVersionView);
-  const versions = useVersions(openPath);
   if (!openPath) return null;
 
   const groups = new Map<string, { v: VersionMeta; prev?: VersionMeta }[]>();
@@ -58,9 +57,6 @@ export function HistoryPanel() {
 
   return (
     <section className="panel-section">
-      <h3 className="panel-heading">
-        {tx("히스토리")}{" "} <span className="count">{versions.length}</span>
-      </h3>
       {versions.length === 0 && <p className="muted small pad">{tx("아직 저장된 버전이 없습니다.")}</p>}
       {[...groups].map(([day, items]) => (
         <div key={day} className="hist-day">

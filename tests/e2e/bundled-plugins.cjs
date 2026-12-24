@@ -62,6 +62,8 @@ const IDS = ["note-check", "meeting-tasks", "format-selection"];
   // ---------- 노트 점검 ----------
   await openNote("일/점검.md");
   await page.waitForFunction(() => document.querySelector('.plugin-panel[data-plugin="note-check"] select')?.value === "일");
+  // The command brings up its section, which was behind another tab.
+  await page.locator("#right-tab-info").click();
   await palette("현재 폴더 점검");
   await panel("note-check").getByText("을 찾았습니다").waitFor();
   const found = await panel("note-check").locator("li").allInnerTexts();

@@ -131,6 +131,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.reload();
   await reopened();
   await st(() => window.__notevine.getState().openNote("회의.md"));
+  await page.locator("#right-tab-plugins").click();
   await page.waitForSelector('.plugin-panel[data-plugin="hello-notevine"] .plugin-body b');
   console.log("sample panel:", await page.locator('.plugin-panel[data-plugin="hello-notevine"]').innerText());
   await page.waitForSelector('.plugin-panel[data-plugin="probe"] p');

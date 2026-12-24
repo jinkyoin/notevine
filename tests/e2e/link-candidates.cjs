@@ -76,6 +76,7 @@ const read = (f) => fs.readFileSync(path.join(A, f), "utf8");
   await open(A, 6);
   await store(() => window.__notevine.getState().openNote("업무/KYWA.md"));
   const panel = page.locator('.plugin-panel[data-plugin="folder-toc"]');
+  await page.locator("#right-tab-plugins").click();
   await panel.locator("select").waitFor();
   // A folder clicked in the tree is selected in the panel, also after the box was changed by hand.
   const shows = (v) => page.waitForFunction((x) => document.querySelector('.plugin-panel[data-plugin="folder-toc"] select')?.value === x, v);

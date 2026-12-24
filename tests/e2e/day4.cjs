@@ -48,6 +48,7 @@ fs.writeFileSync(path.join(VAULT, "일지", "a.md"), "오늘 일지\n\n표준 �
   await page.keyboard.press("Control+Home"); // move cursor off the link line so marks render
   await page.click(".cm-wikilink:not(.cm-wikilink-missing)", { modifiers: ["Control"] });
   await page.waitForSelector(".note-title >> text=회의록");
+  await page.locator("#right-tab-links").click();
   await page.waitForSelector(".bl-line", { timeout: 3000 });
   const bl = await page.$$eval(".bl-line", (els) => els.map((e) => e.textContent));
   console.log("backlinks of 회의록:", bl);
