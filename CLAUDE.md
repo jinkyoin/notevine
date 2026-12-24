@@ -29,6 +29,7 @@ npm run tauri build      # 릴리스 빌드 (설치 파일: src-tauri/target/rel
 ## 작업 방식
 
 - 수정이 끝나면 `npm run tauri build`로 릴리스 빌드까지 한다. 빌드가 덮어쓰는 `src-tauri\target\release\notevine.exe`로 띄운 앱만 닫는다. 사용자가 쓰는 설치본(`%LOCALAPPDATA%\Notevine\notevine.exe`)과 MCP 서버 프로세스는 닫지 않는다. 설치본을 새 버전으로 바꾸는 일은 사용자가 요청할 때만 하고, 앱이 닫힌다고 먼저 알린다.
+- 예외: `plugins/` 안의 플러그인 파일(`main.js`·`manifest.json`)만 바꿨으면 릴리스 빌드를 생략한다. 관련 테스트를 돌린 뒤 이 PC의 플러그인 폴더(`%APPDATA%\net.notevine.app\plugins\<id>`)에 복사하고, 설정 → 플러그인에서 [다시 읽기] 후 다시 켜야 한다고 알린다. 그 폴더의 파일을 사용자가 직접 고쳤으면 덮어쓰지 말고 먼저 묻는다. 앱 코드(API·CSS·Rust)도 바꿨거나 설치된 앱에 없는 함수를 쓰면 빌드한다.
 - 커밋·푸시·태그·릴리스는 사용자가 요청할 때만 한다. 이번 작업과 무관한 수정·untracked 파일은 커밋에 넣지 않는다.
 - GitHub 릴리스는 `v*` 태그를 푸시하면 Actions가 초안으로 올린다. 게시는 사용자가 직접 하고, 게시 전에 CI 결과를 확인한다.
 - 문서(계획서·스펙·보고서)는 `docs/`에 Markdown으로 저장하고, 다이어그램은 Mermaid로 쓴다.
