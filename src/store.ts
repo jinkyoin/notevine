@@ -401,9 +401,14 @@ interface AppStore {
   setFlushEditor(fn: Flush, side?: boolean, unsaved?: UnsavedHooks): void;
   toast(message: string, kind?: ToastKind, action?: Toast["action"]): void;
   dismissToast(id: number): void;
+  /** While the pointer or the focus is on the notices, none of them goes away by itself. */
+  holdToasts(on: boolean): void;
 }
 
 let toastSeq = 0;
+let toastsHeld = false;
+/** Notices whose time ran out while they were held. */
+const toastsDue = new Set<number>();
 const seenDriveConflicts = new Set<string>();
 /** Largest file taken from a drop (as for attachments in the editor). */
 const MAX_IMPORT_BYTES = 50 * 1024 * 1024;
@@ -1717,11 +1722,22 @@ export const useApp = create<AppStore>((set, get) => {
       const id = ++toastSeq;
       set({ toasts: [...get().toasts, { id, kind, message, action }] });
       // Errors stay longer, to be read, but don't pile up on screen (SCR-17).
-      setTimeout(() => get().dismissToast(id), kind === "error" ? 10_000 : 4000);
+      // One with a button stays as long: gone while being pressed, the press did nothing.
+      setTimeout(() => (toastsHeld ? toastsDue.add(id) : get().dismissToast(id)), kind === "error" || action ? 10_000 : 4000);
     },
 
     dismissToast(id) {
       set({ toasts: get().toasts.filter((t) => t.id !== id) });
+      // The browser doesn't tell that the pointer left a notice that was taken away.
+      get().holdToasts(false);
+    },
+
+    holdToasts(on) {
+      toastsHeld = on;
+      if (on || !toastsDue.size) return;
+      const due = new Set(toastsDue);
+      toastsDue.clear();
+      set({ toasts: get().toasts.filter((t) => !due.has(t.id)) });
     },
   };
 });
