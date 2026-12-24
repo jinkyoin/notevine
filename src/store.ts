@@ -26,6 +26,7 @@ import { opensWithoutAsking } from "./lib/openSafety";
 import { annotationEntry, annotationNote, annotationPath } from "./lib/pdfNotes";
 import type { ParaFolder } from "./lib/para";
 import { insertTemplate } from "./editor/template";
+import { setCustomCallouts } from "./lib/callout";
 import { findBlockLine, findHeadingLine } from "./lib/headings";
 import {
   closeOtherTabs,
@@ -118,6 +119,7 @@ export const DEFAULT_CONFIG: VaultConfig = {
   history_delete_days: 0,
   keybindings: {},
   ai_instructions: "",
+  callout_types: [],
 };
 
 const NO_TRUST: DeviceTrust = { git: false, backup_minutes: 0, custom_css: false };
@@ -1720,6 +1722,11 @@ export const useApp = create<AppStore>((set, get) => {
       set({ toasts: get().toasts.filter((t) => t.id !== id) });
     },
   };
+});
+
+// Before any component draws again: notes and the format bar read the types from callout.ts.
+useApp.subscribe((s, prev) => {
+  if (s.config.callout_types !== prev.config.callout_types) setCustomCallouts(s.config.callout_types);
 });
 
 /**

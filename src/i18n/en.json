@@ -1255,5 +1255,20 @@
  "{0} · {1}번째 줄 열기": "Open {0} · line {1}",
  "노트 {0}개는 찾지 못해 빠졌습니다": "{0} notes could not be searched and are left out",
  "바꾸는 중…": "Linking…",
- "고른 {0}곳 링크로 바꾸기": "Link {0} picked places"
+ "고른 {0}곳 링크로 바꾸기": "Link {0} picked places",
+ "이미 있는 이름입니다": "This name is already used",
+ "이름에 쓸 수 없는 글자가 있습니다: {0}": "The name can't contain: {0}",
+ "이름은 20자까지 쓸 수 있습니다": "The name can have up to 20 characters",
+ "강조 상자 종류 지우기": "Remove callout type",
+ "\"{0}\" 종류를 메뉴에서 지웁니다. 노트의 글은 그대로이고, 이 종류로 쓴 상자는 '참고' 모양으로 보입니다.": "Removes the type \"{0}\" from the menu. Your notes are not changed; boxes of this type are shown like 'note'.",
+ "강조 상자 종류": "Callout type",
+ "강조 상자 종류 고치기": "Edit callout type",
+ "강조 상자 종류 추가": "Add callout type",
+ "예: 일정": "e.g. Schedule",
+ "아이콘 (한 글자, 비우면 이름의 첫 글자)": "Icon (one character; empty = first letter of the name)",
+ "이미 쓴 노트의 [!{0}]는 바뀌지 않고 '참고' 모양으로 보입니다.": "[!{0}] in existing notes is not changed and is shown like 'note'.",
+ "\"{0}\" 종류 고치기": "Edit type \"{0}\"",
+ "고치기·지우기": "Edit or remove",
+ "+ 종류 추가…": "+ Add type…",
+ "이름": "Name"
 }

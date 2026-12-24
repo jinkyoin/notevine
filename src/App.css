@@ -3057,6 +3057,10 @@ textarea.ai-instructions {
   color: var(--muted);
 }
 /* 강조 상자 (> [!중요]): 읽기·편집 모드와 서식 막대 메뉴가 같은 색을 쓴다. */
+.callout,
+.cm-callout {
+  --co: #1c7ed6;
+}
 .callout-important,
 .cm-callout-important {
   --co: #e03131;
@@ -3084,6 +3088,59 @@ textarea.ai-instructions {
 .callout-idea,
 .cm-callout-idea {
   --co: #a67c00;
+}
+/* 사용자가 더한 종류: 폴더 색(FOLDER_COLORS)과 같은 색. */
+.callout-c-e03131,
+.cm-callout-c-e03131 {
+  --co: #e03131;
+}
+.callout-c-e8590c,
+.cm-callout-c-e8590c {
+  --co: #e8590c;
+}
+.callout-c-e67700,
+.cm-callout-c-e67700 {
+  --co: #e67700;
+}
+.callout-c-a0522d,
+.cm-callout-c-a0522d {
+  --co: #a0522d;
+}
+.callout-c-66a80f,
+.cm-callout-c-66a80f {
+  --co: #66a80f;
+}
+.callout-c-2f9e44,
+.cm-callout-c-2f9e44 {
+  --co: #2f9e44;
+}
+.callout-c-099268,
+.cm-callout-c-099268 {
+  --co: #099268;
+}
+.callout-c-1098ad,
+.cm-callout-c-1098ad {
+  --co: #1098ad;
+}
+.callout-c-1c7ed6,
+.cm-callout-c-1c7ed6 {
+  --co: #1c7ed6;
+}
+.callout-c-4263eb,
+.cm-callout-c-4263eb {
+  --co: #4263eb;
+}
+.callout-c-9c36b5,
+.cm-callout-c-9c36b5 {
+  --co: #9c36b5;
+}
+.callout-c-d6336c,
+.cm-callout-c-d6336c {
+  --co: #d6336c;
+}
+.callout-c-868e96,
+.cm-callout-c-868e96 {
+  --co: #868e96;
 }
 .callout-icon {
   display: inline-grid;
@@ -3147,6 +3204,8 @@ textarea.ai-instructions {
   display: flex;
   flex-direction: column;
   min-width: 96px;
+  max-height: 60vh;
+  overflow-y: auto;
   padding: 4px;
   background: var(--bg);
   border: 1px solid var(--border);
@@ -3168,6 +3227,46 @@ textarea.ai-instructions {
 }
 .fb-callout:hover {
   background: var(--bg-hover);
+}
+.fb-callout-own {
+  display: flex;
+}
+.fb-callout-own .fb-callout:first-child {
+  flex: 1;
+  white-space: nowrap;
+}
+.fb-callout-edit {
+  color: var(--muted);
+  font-size: 12px;
+}
+.fb-callout-add {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  border-radius: 0 0 6px 6px;
+  white-space: nowrap;
+}
+.callout-form label {
+  display: block;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.callout-form input {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+.callout-form .menu-swatches {
+  margin: 4px 0 12px;
+}
+.callout-form .modal-actions .danger-left {
+  margin-right: auto;
 }
 .note-view ul,
 .note-view ol {

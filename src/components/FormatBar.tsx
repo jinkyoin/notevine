@@ -3,7 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import type { EditorState, TransactionSpec } from "@codemirror/state";
 import { callout, codeBlock, insertBlock, SHEET, SHEET_CURSOR, TABLE, toggleLines, toggleWrap, webLink, wikiLink } from "../editor/format";
 import { insertQueryBlock } from "../editor/queryBlock";
-import { CALLOUTS } from "../lib/callout";
+import { CALLOUTS, customCallouts, type CalloutType } from "../lib/callout";
+import type { CustomCallout } from "../api";
+import { CalloutTypeDialog } from "./CalloutTypeDialog";
 import { applyColor, BG_COLORS, TEXT_COLORS, type ColorProp } from "../editor/colors";
 import { useApp } from "../store";
 
@@ -256,9 +258,12 @@ function ColorButton({ prop, apply, disabled }: { prop: ColorProp; apply: (a: Ac
   );
 }
 
-/** Callout box (`> [!중요]`): a button that opens the list of types. */
-function CalloutButton({ apply, disabled }: { apply: (a: Action) => void; disabled: boolean }) {
+/** Callout box (`> [!중요]`): a button that opens the list of types, the user's own after the app's. */
+export function CalloutButton({ apply, disabled }: { apply: (a: Action) => void; disabled: boolean }) {
   const [open, setOpen] = useState(false);
+  const [dialog, setDialog] = useState<{ edit?: CustomCallout } | null>(null);
+  // Read here so the list is drawn again when it changes; callout.ts holds the usable ones.
+  const types = useApp((s) => s.config.callout_types);
   const box = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -272,6 +277,22 @@ function CalloutButton({ apply, disabled }: { apply: (a: Action) => void; disabl
       window.removeEventListener("keydown", esc);
     };
   }, [open]);
+
+  const item = (c: CalloutType) => (
+    <button
+      key={c.label}
+      role="menuitem"
+      className={`fb-callout callout-${c.kind}`}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => {
+        setOpen(false);
+        apply((s) => callout(s, c));
+      }}
+    >
+      <span className="callout-icon">{c.icon}</span>
+      {c.label}
+    </button>
+  );
 
   return (
     <div className="fb-color" ref={box}>
@@ -294,23 +315,39 @@ function CalloutButton({ apply, disabled }: { apply: (a: Action) => void; disabl
       </button>
       {open && (
         <div className="fb-callouts" role="menu" aria-label={tx("강조 상자")}>
-          {CALLOUTS.map((c) => (
-            <button
-              key={c.kind}
-              role="menuitem"
-              className={`fb-callout callout-${c.kind}`}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                setOpen(false);
-                apply((s) => callout(s, c));
-              }}
-            >
-              <span className="callout-icon">{c.icon}</span>
-              {c.label}
-            </button>
+          {CALLOUTS.map(item)}
+          {customCallouts().map((c) => (
+            <div key={c.label} className="fb-callout-own">
+              {item(c)}
+              <button
+                role="menuitem"
+                className="fb-callout fb-callout-edit"
+                aria-label={tx("\"{0}\" 종류 고치기", c.label)}
+                title={tx("고치기·지우기")}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setOpen(false);
+                  setDialog({ edit: types.find((t) => t.name.trim() === c.label) });
+                }}
+              >
+                ✎
+              </button>
+            </div>
           ))}
+          <button
+            role="menuitem"
+            className="fb-callout fb-callout-add"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              setOpen(false);
+              setDialog({});
+            }}
+          >
+            {tx("+ 종류 추가…")}
+          </button>
         </div>
       )}
+      {dialog && <CalloutTypeDialog edit={dialog.edit} onClose={() => setDialog(null)} />}
     </div>
   );
 }

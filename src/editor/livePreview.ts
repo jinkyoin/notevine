@@ -1,7 +1,7 @@
 // FR-EDT-02 라이브 미리보기: 커서가 없는 줄은 마크다운 기호를 숨기고 서식으로,
 // 커서가 있는 줄은 원문 그대로 보여 준다.
 import { syntaxTree } from "@codemirror/language";
-import type { EditorState, Range } from "@codemirror/state";
+import { StateEffect, type EditorState, type Range } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { splitFrontmatter } from "../lib/frontmatter";
 import { calloutHead, type CalloutHead } from "../lib/callout";
@@ -129,6 +129,7 @@ export function buildDecorations(view: EditorView): DecorationSet {
     }
   }
   const inWiki = (a: number, b: number) => wiki.some(([s, e]) => a >= s && b <= e);
+  const labels: [number, number][] = [];
   for (const { from, to } of view.visibleRanges) {
     syntaxTree(state).iterate({
       from: Math.max(from, fmEnd),
@@ -136,6 +137,7 @@ export function buildDecorations(view: EditorView): DecorationSet {
       enter: (node) => {
         if (node.from < fmEnd) return; // YAML block is shown raw (frontmatterFold)
         if (inWiki(node.from, node.to)) return false;
+        if (labels.some(([s, e]) => node.from >= s && node.to <= e)) return false;
         const name = node.name;
         const heading = /^ATXHeading(\d)$/.exec(name);
         if (heading) {
@@ -160,6 +162,8 @@ export function buildDecorations(view: EditorView): DecorationSet {
           if (!onActiveLine(first.from)) {
             const at = first.from + quote[0].length;
             out.push(Decoration.replace({ widget: new CalloutLabel(head) }).range(at, at + head.markLen));
+            // Its brackets read as a link's: hidden on their own too, the label would be lost when drawn again.
+            labels.push([at, at + head.markLen]);
           }
           return;
         }
@@ -222,6 +226,9 @@ export function composingStep(
   return "rebuild";
 }
 
+/** Sent when the callout types change: the boxes are drawn again. */
+export const calloutTypesChanged = StateEffect.define<null>();
+
 export const livePreview = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
@@ -232,7 +239,8 @@ export const livePreview = ViewPlugin.fromClass(
     update(u: ViewUpdate) {
       const step = composingStep(u, this);
       if (step === "skip") return;
-      if (step === "rebuild" || u.docChanged ||u.selectionSet || u.viewportChanged || syntaxTree(u.startState) !== syntaxTree(u.state)) {
+      const types = u.transactions.some((t) => t.effects.some((e) => e.is(calloutTypesChanged)));
+      if (step === "rebuild" || types || u.docChanged || u.selectionSet || u.viewportChanged || syntaxTree(u.startState) !== syntaxTree(u.state)) {
         this.decorations = buildDecorations(u.view);
       }
     }

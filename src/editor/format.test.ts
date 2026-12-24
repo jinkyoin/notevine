@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EditorSelection, EditorState, type TransactionSpec } from "@codemirror/state";
 import { callout, codeBlock, insertBlock, SHEET, SHEET_CURSOR, toggleLines, toggleWrap, webLink, wikiLink } from "./format";
-import { CALLOUTS } from "../lib/callout";
+import { CALLOUTS, customCallouts, setCustomCallouts } from "../lib/callout";
 
 /** Text with "|" as the cursor or "[" "]" around a selection, e.g. "a [bc] d". */
 function st(src: string) {
@@ -81,6 +81,16 @@ describe("format", () => {
     expect(run(at("> [!중요]\n> 가"), (s) => callout(s, warning)).doc).toBe("> [!주의]\n> 가");
     expect(run(at("> [!중요]\n> 가\n\n다"), box).doc).toBe("가\n\n다");
     expect(run(at("> [!중요] 제목\n> 가"), box).doc).toBe("제목\n가");
+  });
+
+  it("tells the user's own callout types of one color apart", () => {
+    setCustomCallouts([{ name: "일정", icon: "", color: "#e03131" }, { name: "할 일", icon: "", color: "#e03131" }]);
+    const [plan, todo] = customCallouts();
+    const at = (doc: string) => EditorState.create({ doc });
+    expect(run(at("> [!일정]\n> 가"), (s) => callout(s, todo)).doc).toBe("> [!할 일]\n> 가");
+    expect(run(at("> [!할 일]\n> 가"), (s) => callout(s, todo)).doc).toBe("가");
+    expect(run(at("가"), (s) => callout(s, plan)).doc).toBe("> [!일정]\n> 가");
+    setCustomCallouts([]);
   });
 
   it("inserts a sheet block with the cursor in the first data cell", () => {

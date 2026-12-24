@@ -65,6 +65,18 @@ pub struct VaultConfig {
     pub keybindings: BTreeMap<String, String>,
     /// How the AI should answer in this note folder (tone, length, format), added to every request.
     pub ai_instructions: String,
+    /// Callout types the user added to the format bar's list (FR-EDT-09).
+    pub callout_types: Vec<CalloutType>,
+}
+
+/// A callout type of the user's own: `> [!name]` is drawn with this icon and color.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CalloutType {
+    pub name: String,
+    pub icon: String,
+    /// "#rrggbb"
+    pub color: String,
 }
 
 /// A search kept under a name: the search box text plus the conditions added below it.
@@ -115,6 +127,7 @@ impl Default for VaultConfig {
             history_delete_days: 0,
             keybindings: BTreeMap::new(),
             ai_instructions: String::new(),
+            callout_types: Vec::new(),
         }
     }
 }
@@ -855,6 +868,7 @@ mod tests {
             history_thin_days: 30,
             keybindings: BTreeMap::from([("note.quickMemo".into(), "Ctrl+M".into())]),
             ai_instructions: "결론부터 세 줄로".into(),
+            callout_types: vec![CalloutType { name: "할 일".into(), icon: "✔".into(), color: "#2f9e44".into() }],
             ..c
         };
         assert_eq!(c.ai_instructions, "", "a config saved before has no AI instructions");

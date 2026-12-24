@@ -11,7 +11,7 @@ import { api, errorMessage } from "../api";
 import { useApp } from "../store";
 import { noteTitle } from "../lib/tree";
 import type { SheetSpot } from "../lib/sheetBox";
-import { frontmatterEnd, livePreview, livePreviewTheme } from "../editor/livePreview";
+import { calloutTypesChanged, frontmatterEnd, livePreview, livePreviewTheme } from "../editor/livePreview";
 import { frontmatterFold } from "../editor/frontmatterFold";
 import { flushGrids, gridTextNow, hasGridEdits } from "../editor/gridEdits";
 import { restoreSheetSpots, sheetBlock, sheetMergeEnv, sheetSpots } from "../editor/sheetBlock";
@@ -161,6 +161,9 @@ export function Editor({ path, side = false }: { path: string; side?: boolean })
   const readModeRef = useRef(readMode);
   // Text shown in read mode (kept in step with the editor while reading).
   const [readText, setReadText] = useState<string | null>(null);
+
+  const calloutTypes = useApp((s) => s.config.callout_types);
+  useEffect(() => viewRef.current?.dispatch({ effects: calloutTypesChanged.of(null) }), [calloutTypes]);
 
   useEffect(() => {
     readModeRef.current = readMode;

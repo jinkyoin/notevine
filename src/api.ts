@@ -254,6 +254,17 @@ export interface VaultConfig {
   keybindings: Record<string, string>;
   /** How the AI should answer in this note folder, added to every AI request. */
   ai_instructions: string;
+  /** Callout types the user added to the format bar's list (FR-EDT-09). */
+  callout_types: CustomCallout[];
+}
+
+export interface CustomCallout {
+  /** Written in notes: `[!일정]`. */
+  name: string;
+  /** One character; "" = the first one of the name. */
+  icon: string;
+  /** `#rrggbb`, one of FOLDER_COLORS. */
+  color: string;
 }
 
 /** What this PC's user allowed the open vault to do; kept outside the vault, which can't grant it. */

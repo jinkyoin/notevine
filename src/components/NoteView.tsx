@@ -107,7 +107,9 @@ let scrolledSeq = 0;
 /** `sheets`: where each sheet is scrolled, kept by the caller for when the note is shown again. */
 export function NoteView({ path, text, onToggleTask, sheets }: { path: string; text: string; onToggleTask: (index: number) => void; sheets: Map<string, SheetSpot> }) {
   const box = useRef<HTMLDivElement>(null);
-  const html = useMemo(() => safeHtml(text), [text]);
+  // Callouts are drawn with the types the user added (callout.ts).
+  const calloutTypes = useApp((s) => s.config.callout_types);
+  const html = useMemo(() => safeHtml(text), [text, calloutTypes]);
   const notes = useApp((s) => s.notes);
 
   // Mark links to notes that don't exist yet; fill in local images and embedded notes.
@@ -127,7 +129,7 @@ export function NoteView({ path, text, onToggleTask, sheets }: { path: string; t
       live = false;
     };
     // `text` is left out: `html` changes with it.
-  }, [html, notes, path, savedSeq, sheets]);
+  }, [html, notes, path, savedSeq, sheets, calloutTypes]);
 
   useLayoutEffect(() => {
     if (box.current) pinSheets(box.current, sheets);

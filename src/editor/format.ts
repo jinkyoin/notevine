@@ -169,7 +169,7 @@ export function callout(state: EditorState, type: CalloutType): TransactionSpec 
   const head = quote && calloutHead(first.text.slice(quote[0].length));
   if (head) {
     const at = first.from + quote[0].length;
-    if (head.type.kind !== type.kind) return spec({ changes: { from: at, to: at + head.markLen, insert: mark } });
+    if (head.type.label !== type.label) return spec({ changes: { from: at, to: at + head.markLen, insert: mark } });
     // Same type: unwrap. A title stays as the first line; without one the line goes.
     const changes = [];
     if (head.title) changes.push({ from: first.from, to: at + head.markLen + 1 });
