@@ -160,6 +160,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await page.locator('.plugin-panel[data-plugin="hello-notevine"] button[data-action="refresh"]').click();
   await sleep(300);
   console.log("after refresh:", await page.locator('.plugin-panel[data-plugin="hello-notevine"] .plugin-body p').innerText());
+
+  // A new note named right away: the sample reads it at its new name, before the list of notes has it.
+  await st(() => window.__notevine.getState().createNote(""));
+  const made = await st(() => window.__notevine.getState().openPath);
+  await st((p) => window.__notevine.getState().rename(p, "2026.12.24"), made);
+  await page.waitForFunction(() => window.__notevine.getState().notes.some((n) => n.path === "2026.12.24.md"));
+  await page.waitForTimeout(500);
+  const told = (await page.locator(".toast").allInnerTexts()).filter((t) => t.includes("오류"));
+  if (told.length) throw new Error("after a rename: " + told.join(" / "));
+  console.log("after a rename:", await page.locator('.plugin-panel[data-plugin="hello-notevine"] .plugin-body p').innerText());
   await page.screenshot({ path: path.join(SHOTS, "plugins.png") });
 
   await st(() => window.__notevine.getState().setModal("settings"));

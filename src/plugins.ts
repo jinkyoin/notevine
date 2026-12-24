@@ -167,6 +167,15 @@ export function cleanPanelHtml(html: string): string {
 
 const PRIVATE_HIDDEN = () => tx("#비공개 노트는 인터넷 접속 권한이 있는 플러그인에 보여 주지 않습니다");
 
+/**
+ * Whether `path` is a note of the folder. A note just made or renamed is told to plugins (`note-open`)
+ * before the store's list has it, so what isn't there is looked up in the index itself.
+ */
+async function isNote(path: string): Promise<boolean> {
+  const has = (notes: { path: string }[]) => notes.some((n) => n.path === path);
+  return has(useApp.getState().notes) || has(await api.listNotes());
+}
+
 class PluginHost {
   readonly frame: HTMLIFrameElement;
   private perms: Set<PluginPermission>;
@@ -312,7 +321,7 @@ class PluginHost {
       case "notes.read": {
         const path = str(0);
         // Notes only: not `.git/config`, not settings, not another spelling of a #비공개 note's path.
-        if (!app.notes.some((n) => n.path === path)) throw new Error(tx("없는 노트입니다: {0}", path));
+        if (!(await isNote(path))) throw new Error(tx("없는 노트입니다: {0}", path));
         if (await this.hidden(path)) throw new Error(PRIVATE_HIDDEN());
         if (path === app.openPath) await app.flushEditor();
         return api.readNote(path);
@@ -327,7 +336,7 @@ class PluginHost {
       }
       case "notes.write": {
         const path = str(0);
-        if (!/\.md$/i.test(path) || !app.notes.some((n) => n.path === path)) throw new Error(tx("없는 노트입니다: {0}", path));
+        if (!/\.md$/i.test(path) || !(await isNote(path))) throw new Error(tx("없는 노트입니다: {0}", path));
         const text = str(1);
         if (!(await app.editNote(path, () => text, tx("플러그인이 노트를 고치지 못했습니다")))) throw new Error(tx("노트를 고치지 못했습니다"));
         return null;
