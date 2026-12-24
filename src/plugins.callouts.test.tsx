@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { api, type NoteRef, type PluginPermission } from "./api";
-import { usePluginHost } from "./plugins";
+import { cleanPanelHtml, folderSelected, usePluginHost } from "./plugins";
 import { useApp } from "./store";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -39,6 +39,29 @@ it("gives the callouts of a note and all types, the user's own too, to a plugin 
   expect(types.value).toHaveLength(8);
   expect(types.value[7]).toEqual({ type: "일정", kind: "c-2f9e44", icon: "📅" });
   expect(await call("notes.callouts", ".git/config")).toMatchObject({ ok: false });
+  await stop();
+});
+
+it("picks the folder pressed in the file tree in the panel's data-folder box, and only there", async () => {
+  const { call, stop } = await start(["read"]);
+  const section = document.createElement("section");
+  section.className = "plugin-panel";
+  section.dataset.plugin = "p";
+  section.innerHTML = cleanPanelHtml('<select name="folder" data-folder="1"><option value="일">일</option></select><select name="other"><option value="x">x</option></select><input name="t">');
+  document.body.append(section);
+  const [box, other] = section.querySelectorAll("select");
+  const typed = section.querySelector("input")!;
+  typed.value = "적던 글";
+  folderSelected("가");
+  await new Promise((r) => setTimeout(r));
+  expect(box.value).toBe("일"); // a plugin that did not ask for folder-select is told nothing
+  await call("on", "folder-select");
+  folderSelected("가/빈 폴더");
+  await vi.waitFor(() => expect(box.value).toBe("가/빈 폴더"));
+  folderSelected("일");
+  await vi.waitFor(() => expect(box.value).toBe("일"));
+  expect([other.value, typed.value]).toEqual(["x", "적던 글"]);
+  section.remove();
   await stop();
 });
 

@@ -98,6 +98,20 @@ describe("meeting-tasks plugin", () => {
     expect(Object.keys(files)).toHaveLength(1);
   });
 
+  it("makes the notes in the folder pressed in the file tree, without drawing over what is typed", async () => {
+    const files: Record<string, string> = { "일/회의.md": "## 할 일\n- [ ] 보고서 작성", "작업/a.md": "" };
+    const p = runPlugin(code, files, { active: "일/회의.md" });
+    await settle();
+    await p.act("read");
+    expect(p.doc().querySelector('select[name="folder"][data-folder]')).not.toBeNull();
+    const html = p.html();
+    await p.events["folder-select"]("작업");
+    expect(p.html()).toBe(html);
+    // The app has changed the box by now.
+    await p.act("make", { folder: "작업" });
+    expect(Object.keys(files)).toContain("작업/보고서 작성.md");
+  });
+
   it("two presses make the notes once", async () => {
     const { p, files } = await read(MEETING);
     await Promise.all([p.act("make"), p.act("make")]);

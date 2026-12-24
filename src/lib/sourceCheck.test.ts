@@ -51,6 +51,27 @@ describe("source-check plugin: settings", () => {
     expect((await check(files, { folder: "LLMWiki" })).html()).toContain("이 폴더에 점검할 노트가 없습니다");
   });
 
+  it("follows the folder picked in the file tree, and keeps the rules and what was found", async () => {
+    const files = { "위키/a.md": "", "자료/b.md": "", "자료/c.md": "" };
+    const p = await check(files);
+    expect(p.doc().querySelector('select[name="folder"][data-folder]')).not.toBeNull();
+    const html = p.html();
+    await p.events["folder-select"]("자료");
+    expect(p.html()).toBe(html);
+    await p.act("kind", { folder: "자료" }, "출처 없음");
+    expect(items(p)).toHaveLength(1);
+    expect(p.values()).toMatchObject({ folder: "자료", props: "source" });
+    await p.commands.check();
+    expect(p.html()).toContain("노트 2개 점검");
+    await p.act("save");
+    const again = runPlugin(code, files);
+    await settle();
+    expect(again.values().folder).toBe("자료");
+    await again.events["folder-select"]("위키");
+    await again.commands.check();
+    expect(again.html()).toContain("노트 1개 점검");
+  });
+
   it("refuses date rules that can't be used", async () => {
     expect(items(await check({ "위키/a.md": "" }, { reviewed: "reviewed", days: "석 달" }))).toEqual([expect.stringContaining("숫자")]);
     expect(items(await check({ "위키/a.md": "" }, { days: "90" }))).toEqual([expect.stringContaining("검토일 속성도")]);

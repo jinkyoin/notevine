@@ -337,7 +337,7 @@ async function render() {
       (decisions.length ? `<p><small>고른 것은 작업 노트마다 함께 적습니다.</small></p><ul>${decisionHtml}</ul>` : "<p>찾지 못했습니다.</p>") +
       `<h4>후속 작업 ${tasks.length}건</h4>` +
       (tasks.length
-        ? `${taskHtml}<hr><p><label>만들 폴더 <select name="folder">${folders.map(option).join("")}</select></label></p><p><button data-action="make">고른 작업을 노트로 만들기</button> <button data-action="cancel">취소</button></p>`
+        ? `${taskHtml}<hr><p><label>만들 폴더 <select name="folder" data-folder="1">${folders.map(option).join("")}</select></label></p><p><button data-action="make">고른 작업을 노트로 만들기</button> <button data-action="cancel">취소</button></p>`
         : `<p>찾지 못했습니다. '할 일'이나 '후속 작업' 제목 아래의 목록, 또는 <code>- [ ]</code> 줄을 찾습니다.</p><p><button data-action="cancel">닫기</button></p>`),
   );
 }
@@ -434,6 +434,10 @@ notevine.panel.onAction((action, _arg, values) =>
   }),
 );
 // While something waits to be confirmed the panel stays as it is, whatever note is opened.
+// The app changes the box itself (data-folder), so what is typed in the panel stays.
+notevine.on("folder-select", (path) => {
+  if (preview) preview.folder = path;
+});
 notevine.on("note-open", () => {
   if (preview) return;
   made = [];

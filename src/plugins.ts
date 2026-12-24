@@ -168,7 +168,7 @@ function frameDoc(source: string): string {
 }
 
 const PANEL_TAGS = ["div", "p", "span", "b", "strong", "i", "em", "u", "s", "small", "br", "hr", "ul", "ol", "li", "h3", "h4", "h5", "code", "pre", "mark", "del", "blockquote", "table", "thead", "tbody", "tr", "th", "td", "button", "input", "textarea", "select", "option", "label"];
-const PANEL_ATTRS = ["class", "title", "data-action", "data-arg", "name", "value", "placeholder", "type", "checked", "selected", "rows", "colspan", "rowspan", "disabled"];
+const PANEL_ATTRS = ["class", "title", "data-action", "data-arg", "data-folder", "name", "value", "placeholder", "type", "checked", "selected", "rows", "colspan", "rowspan", "disabled"];
 
 /** A plugin's panel HTML with only plain markup: no scripts, styles, links or anything that loads. */
 export function cleanPanelHtml(html: string): string {
@@ -235,7 +235,20 @@ class PluginHost {
   emit(event: string, path: string | null) {
     if (!this.events.has(event)) return;
     const hidden = event === "folder-select" ? this.hiddenFolder(path ?? "") : this.hidden(path);
-    void hidden.then((h) => h || this.send({ type: "event", event, payload: path }));
+    void hidden.then((h) => {
+      if (h) return;
+      if (event === "folder-select") this.pickFolder(path ?? "");
+      this.send({ type: "event", event, payload: path });
+    });
+  }
+
+  /** Picks the folder in the panel's `<select data-folder>` boxes, in place: what is being typed beside them stays. */
+  private pickFolder(folder: string) {
+    document.querySelectorAll<HTMLSelectElement>(`.plugin-panel[data-plugin="${this.info.id}"] select[data-folder]`).forEach((box) => {
+      // A folder the plugin didn't list (one without notes).
+      if (![...box.options].some((o) => o.value === folder)) box.add(new Option(folder, folder));
+      box.value = folder;
+    });
   }
 
   async runFolderItem(id: string, folder: string) {

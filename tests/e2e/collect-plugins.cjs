@@ -25,6 +25,7 @@ for (const [f, t] of Object.entries(files)) {
   fs.mkdirSync(path.dirname(path.join(VAULT, f)), { recursive: true });
   fs.writeFileSync(path.join(VAULT, f), t);
 }
+fs.mkdirSync(path.join(VAULT, "빈 폴더"));
 const NOTES = Object.keys(files).filter((f) => f.endsWith(".md")).length;
 const unchanged = () => Object.entries(files).forEach(([f, t]) => assert.equal(fs.readFileSync(path.join(VAULT, f), "utf8"), t, f));
 const IDS = ["callout-list", "source-check"];
@@ -85,14 +86,31 @@ const IDS = ["callout-list", "source-check"];
   await panel("callout-list").getByRole("button", { name: /일정 1/ }).click();
   await page.waitForFunction(() => document.querySelectorAll('.plugin-panel[data-plugin="callout-list"] div.callout').length === 1);
 
+  // A folder pressed in the file tree is picked in the panel.
+  const tree = (name) => page.locator(".tree-row", { hasText: new RegExp(`^${name}\\d*$`) }).first().click();
+  const picked = (id, folder) => page.waitForFunction(([i, f]) => document.querySelector(`.plugin-panel[data-plugin="${i}"] select[name="folder"]`)?.value === f, [id, folder]);
+  await tree("자료");
+  await picked("callout-list", "자료");
+  await page.waitForFunction(() => !document.querySelector('.plugin-panel[data-plugin="callout-list"] div.callout'));
+  await tree("가");
+  await picked("callout-list", "가");
+
   // ---------- LLMWiki 출처 점검 ----------
   const before = await store(() => window.__notevine.getState().notes.length);
-  await palette("정한 폴더 출처 점검");
+  await palette("고른 폴더 출처 점검");
   await panel("source-check").getByText("설정이 필요합니다").waitFor();
-  assert.equal((await items("source-check")).length, 2, "only what to set");
+  // The folder was picked in the file tree above: only the place for sources is left.
+  assert.equal((await items("source-check")).length, 1, "only what to set");
+  await picked("source-check", "가");
   assert.equal(await store(() => window.__notevine.getState().notes.length), before, "nothing made");
   await shot("source-check");
-  await panel("source-check").locator('select[name="folder"]').selectOption("위키");
+  // What is typed stays when a folder is pressed in the file tree, with or without notes in it.
+  await panel("source-check").locator('input[name="exclude"]').fill("raw");
+  await tree("빈 폴더");
+  await picked("source-check", "빈 폴더");
+  await tree("위키");
+  await picked("source-check", "위키");
+  assert.equal(await panel("source-check").locator('input[name="exclude"]').inputValue(), "raw");
   for (const [name, value] of Object.entries({ props: "source", sections: "출처", reviewed: "reviewed", updated: "updated" })) await panel("source-check").locator(`input[name="${name}"]`).fill(value);
   await panel("source-check").getByRole("button", { name: "설정 저장" }).click();
   await page.waitForFunction(() => window.__notevine.getState().notes.some((n) => n.path === "출처 점검 설정.md"));

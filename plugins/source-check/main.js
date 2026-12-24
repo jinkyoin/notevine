@@ -551,6 +551,8 @@ async function saveSettings(s) {
 let settings = { ...EMPTY };
 /** Settings typed in the panel and not saved: used until saved or the plugin restarts. */
 let draft = false;
+/** The folder was picked in the file tree or the panel: it goes before the saved one until saved or the plugin restarts. */
+let picked = false;
 let result = null;
 /** The kind of finding shown; "" for all. */
 let kind = "";
@@ -609,7 +611,7 @@ async function render(status = "") {
   const option = (f) => `<option value="${escapeHtml(f)}"${f === settings.folder ? " selected" : ""}>${escapeHtml(folderLabel(f))}</option>`;
   const field = (name, label, value, example) => `<p><label>${label}<br><input name="${name}" value="${escapeHtml(value)}" placeholder="예: ${example}"></label></p>`;
   await notevine.panel.set(
-    `<p><label>점검할 폴더 <select name="folder">${["", ALL, ...folders].map(option).join("")}</select></label></p>` +
+    `<p><label>점검할 폴더 <select name="folder" data-folder="1">${["", ALL, ...folders].map(option).join("")}</select></label></p>` +
       field("props", "출처를 적는 속성 (쉼표로 구분)", settings.props.join(", "), "source, 출처") +
       field("sections", "출처를 적는 본문 섹션 제목 (쉼표로 구분)", settings.sections.join(", "), "출처, 참고 자료") +
       field("exclude", "뺄 노트·폴더 이름 (선택)", settings.exclude.join(", "), "index, log, raw") +
@@ -621,14 +623,20 @@ async function render(status = "") {
   );
 }
 
-/** Checks the folder set, or `target` with the same rules. */
+function pickFolder(path) {
+  if (path === settings.folder) return;
+  settings = { ...settings, folder: path };
+  picked = true;
+}
+
+/** Checks the folder picked, or `target` with the same rules. */
 async function check(target) {
   const mine = ++run;
   const notes = await listNotes();
-  if (!draft) settings = await loadSettings(notes);
-  if (target && target !== settings.folder) {
-    settings = { ...settings, folder: target };
-    draft = true;
+  if (target) pickFolder(target);
+  if (!draft) {
+    const saved = await loadSettings(notes);
+    settings = picked ? { ...saved, folder: settings.folder } : saved;
   }
   if (unset(settings).length) {
     result = null;
@@ -691,6 +699,8 @@ function takeTyped(values) {
   const names = (k) => splitNames(String(values[k] ?? ""));
   const word = (k) => String(values[k] ?? "").trim().normalize("NFC");
   const typed = { folder: String(values.folder ?? ""), props: names("props"), sections: names("sections"), exclude: names("exclude"), reviewed: word("reviewed"), days: word("days"), updated: names("updated") };
+  // Another folder alone leaves the rules, and what was found, as they are: the result says which folder it is of.
+  pickFolder(typed.folder);
   if (JSON.stringify(typed) === JSON.stringify(settings)) return;
   settings = typed;
   draft = true;
@@ -710,13 +720,16 @@ notevine.panel.onAction((action, arg, values) =>
     if (action === "save") {
       await saveSettings(settings);
       draft = false;
+      picked = false;
       await notevine.ui.toast(`"${SETTINGS}" 노트에 저장했습니다`);
     }
     return render();
   }),
 );
+// The app changes the box itself (data-folder), so what is typed in the panel stays.
+notevine.on("folder-select", pickFolder);
 notevine.folderMenu.add({ id: "check", name: "이 폴더 출처 점검", run: (path) => guarded(() => check(path)) });
-notevine.commands.add({ id: "check", name: "정한 폴더 출처 점검", run: () => guarded(() => check()) });
+notevine.commands.add({ id: "check", name: "고른 폴더 출처 점검", run: () => guarded(() => check()) });
 guarded(async () => {
   settings = await loadSettings(await listNotes());
   await render();

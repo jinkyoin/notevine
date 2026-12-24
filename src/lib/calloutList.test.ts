@@ -108,6 +108,34 @@ describe("callout-list plugin", () => {
     expect(heads(p)).toHaveLength(121);
   });
 
+  it("clears what was gathered when another folder is picked, not when a note is opened", async () => {
+    const p = runPlugin(code, files(), { active: "일/a.md" });
+    await settle();
+    await p.act("collect");
+    expect(heads(p)).toHaveLength(3);
+    await p.events["note-open"]("밖.md");
+    await p.events["folder-select"]("일");
+    expect(heads(p)).toHaveLength(3);
+    await p.events["folder-select"]("일/하위");
+    expect(p.values().folder).toBe("일/하위");
+    expect([heads(p), p.html().includes("강조 상자 3개")]).toEqual([[], false]);
+    await p.events["note-open"]("일/a.md");
+    expect(p.values().folder).toBe("일");
+    // Picked by hand in the panel, then a button of the old list.
+    await p.act("collect");
+    await p.act("type", { folder: "" }, "팁");
+    expect(heads(p)).toEqual([]);
+  });
+
+  it("drops a search still running when the folder changes", async () => {
+    const p = runPlugin(code, files(), { active: "일/a.md" });
+    await settle();
+    const search = p.commands.collect();
+    await p.events["folder-select"]("일/하위");
+    await search;
+    expect([p.values().folder, heads(p), p.html().includes("찾고 있습니다")]).toEqual(["일/하위", [], false]);
+  });
+
   it("draws the text as the read view does, with nothing in it to press or load", async () => {
     const body = "**굵게** ==강조== [[노트|링크]] ![[그림.png]] $x^2$\n> - [x] 끝\n> - [ ] 남음\n>\n> <button data-action=\"collect\">누름</button><img src=https://a.b/x.png onerror=x()>";
     const p = runPlugin(code, { "a.md": `> [!팁] *제목*\n> ${body}` });

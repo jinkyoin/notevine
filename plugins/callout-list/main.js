@@ -25,6 +25,14 @@ let whole = new Set();
 /** The running search; a newer one stops it. */
 let run = 0;
 
+/** Another folder: what was gathered in the one before goes, also a search still running. */
+function setFolder(path) {
+  if (path === folder) return;
+  folder = path;
+  result = null;
+  run++;
+}
+
 const listNotes = async () => (await notevine.notes.list()).map((n) => n.path).filter((p) => /\.md$/i.test(p));
 
 function allFolders(paths) {
@@ -81,11 +89,13 @@ async function render(status = "") {
 }
 
 async function collect(target) {
+  setFolder(target);
   const mine = ++run;
-  folder = target;
   const prefix = target ? target + "/" : "";
   const paths = (await listNotes()).filter((p) => p.startsWith(prefix)).sort(byName.compare);
   const types = await notevine.notes.calloutTypes();
+  // Another folder was picked meanwhile: the panel is that one's now.
+  if (mine !== run) return;
   await render(`노트 ${paths.length}개에서 찾고 있습니다…`);
   const lists = [];
   const unread = [];
@@ -124,7 +134,7 @@ notevine.panel.show("강조 상자 모아 보기");
 notevine.panel.onAction((action, arg, values) =>
   guarded(async () => {
     if (action === "collect") return collect(String(values.folder ?? ""));
-    folder = String(values.folder ?? folder);
+    setFolder(String(values.folder ?? folder));
     if (action === "type") {
       type = arg ?? "";
       shown = PAGE;
@@ -134,14 +144,14 @@ notevine.panel.onAction((action, arg, values) =>
     return render();
   }),
 );
-// Drawn again only when the folder changes: the place scrolled to stays while notes are opened.
+// While something gathered is shown the folder stays, so the notes in the list can be opened one after another.
 notevine.on("note-open", (path) => {
-  if (!path || parentOf(path) === folder) return;
-  folder = parentOf(path);
+  if (!path || result || parentOf(path) === folder) return;
+  setFolder(parentOf(path));
   return render();
 });
 notevine.on("folder-select", (path) => {
-  folder = path;
+  setFolder(path);
   turn++;
   return render();
 });
