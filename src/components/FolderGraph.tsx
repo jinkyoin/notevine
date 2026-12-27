@@ -1,10 +1,11 @@
 // 그래프 뷰 (FR-UI-05): 폴더 안 노트를 점으로, 노트 사이 링크를 선으로 그린다. 끌어서 이동, 휠로 확대, 누르면 노트가 열린다.
+// 3D(기본)와 2D를 오갈 수 있다. 3D는 빈 곳을 끌면 돌고, 오른쪽 버튼으로 끌면 옮겨진다. 점 색은 바로 아래 폴더별.
 // 파일 트리에서 폴더를 누르면 그 폴더의 노트를 강조한다.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type LinkGraph } from "../api";
 import { runCommand } from "../commands";
 import { useApp } from "../store";
-import { degrees, fitView, inFolder, initialLayout, stepLayout, type Point } from "../lib/graphLayout";
+import { degrees, fitView, folderGroups, frameCamera, groupOf, inFolder, initialLayout, project, stepLayout, unproject, type Camera, type Point } from "../lib/graphLayout";
 import { baseName } from "../lib/tree";
 
 import { tx } from "../i18n";
@@ -12,7 +13,17 @@ const TICKS = 300;
 /** Name of the guide note the base structure puts in each PARA folder (workspace.rs GUIDE_NOTE). */
 const GUIDE_NOTE = "_안내.md";
 
-type Drag = { kind: "pan"; x: number; y: number; moved: boolean } | { kind: "node"; i: number; moved: boolean };
+const KEY_FLAT = "notevine.graph.flat";
+const isFlat = () => {
+  try {
+    return localStorage.getItem(KEY_FLAT) === "1";
+  } catch {
+    return false;
+  }
+};
+
+/** `x`, `y`: where the pointer was last. */
+type Drag = { kind: "pan" | "turn" | "node"; i: number; button: number; x: number; y: number; moved: boolean };
 
 export function FolderGraph({ folder }: { folder: string }) {
   const savedSeq = useApp((s) => s.savedSeq);
@@ -29,12 +40,40 @@ export function FolderGraph({ folder }: { folder: string }) {
   const [size, setSize] = useState({ w: 800, h: 600 });
   const pts = useRef<Point[]>([]);
   const lastPaths = useRef<string[]>([]);
+  /** The picture has settled and been framed once; until then a reload carries on instead of leaving it half done. */
+  const framed = useRef(false);
   const drag = useRef<Drag | null>(null);
   const svg = useRef<SVGSVGElement>(null);
   const sizeRef = useRef(size);
   sizeRef.current = size;
-  const fit = (only?: Set<number> | null) =>
-    setView(fitView(only?.size ? pts.current.filter((_, i) => only.has(i)) : pts.current, sizeRef.current.w, sizeRef.current.h));
+  const [flat, setFlat] = useState(isFlat);
+  const flatRef = useRef(flat);
+  flatRef.current = flat;
+  const [cam, setCam] = useState<Camera>({ yaw: 0.5, pitch: -0.35, pivot: { x: 0, y: 0, z: 0 }, dist: 1500 });
+  const camRef = useRef(cam);
+  camRef.current = cam;
+  const fit = (only?: Set<number> | null) => {
+    const { w, h } = sizeRef.current;
+    const some = only?.size ? pts.current.filter((_, i) => only.has(i)) : pts.current;
+    if (flatRef.current) return setView(fitView(some, w, h));
+    const c = frameCamera(pts.current, some, camRef.current.yaw, camRef.current.pitch);
+    setCam(c);
+    setView(fitView(some.map((p) => project(p, c)), w, h, 1.6));
+  };
+  const switchTo = (to: boolean) => {
+    if (to === flat) return;
+    try {
+      localStorage.setItem(KEY_FLAT, to ? "1" : "0");
+    } catch {
+      /* just isn't remembered */
+    }
+    // Laid out anew: a flat picture has no depth to start from.
+    pts.current = [];
+    lastPaths.current = [];
+    framed.current = false;
+    setHover(null);
+    setFlat(to);
+  };
 
   // The folder that stands out goes with the picture it was picked for.
   const focus = useApp((s) => s.graphFocus);
@@ -77,6 +116,10 @@ export function FolderGraph({ folder }: { folder: string }) {
     return { nodes, edges };
   }, [graph, hideLonely, folder, templates]);
 
+  // From all notes, so hiding some doesn't repaint the others.
+  const own = useApp((s) => s.config.folder_colors);
+  const colors = useMemo(() => folderGroups(graph?.nodes.map((n) => n.path) ?? [], folder, own ?? {}), [graph, folder, own]);
+
   const focused = useMemo(() => {
     const set = focus && shown ? inFolder(shown.nodes.map((n) => n.path), focus.folder) : null;
     return set?.size ? set : null;
@@ -88,14 +131,15 @@ export function FolderGraph({ folder }: { folder: string }) {
   useEffect(() => {
     if (!shown) return;
     const prev = new Map(pts.current.map((p, i) => [lastPaths.current[i], p]));
-    const start = initialLayout(shown.nodes.length);
+    const start = initialLayout(shown.nodes.length, !flat);
     // Keep where known notes were, so a save doesn't reshuffle the picture.
     pts.current = shown.nodes.map((n, i) => prev.get(n.path) ?? start[i]);
     lastPaths.current = shown.nodes.map((n) => n.path);
-    const known = prev.size > 0 && shown.nodes.every((n) => prev.has(n.path));
+    const known = framed.current && prev.size > 0 && shown.nodes.every((n) => prev.has(n.path));
     let tick = known ? TICKS - 40 : 0;
     let frame = 0;
-    const perFrame = shown.nodes.length > 600 ? 1 : 3;
+    // Drawing many notes takes longer than moving them, so a large graph moves more per picture.
+    const perFrame = shown.nodes.length > 200 ? 8 : 3;
     const run = () => {
       for (let s = 0; s < perFrame && tick < TICKS; s++, tick++) {
         if (stepLayout(pts.current, shown.edges, 1 - tick / TICKS) < 0.05 * shown.nodes.length) tick = TICKS;
@@ -103,11 +147,14 @@ export function FolderGraph({ folder }: { folder: string }) {
       redraw((n) => n + 1);
       if (tick < TICKS) frame = requestAnimationFrame(run);
       // A new picture is framed once it settles; one that only changed a little stays put.
-      else if (!known) fit(focusedRef.current);
+      else if (!known) {
+        framed.current = true;
+        fit(focusedRef.current);
+      }
     };
     frame = requestAnimationFrame(run);
     return () => cancelAnimationFrame(frame);
-  }, [shown]);
+  }, [shown, flat]);
 
   // Every pick of a folder brings its notes into view, also of the same one again. After the layout
   // effect, which puts the points of a new graph in place.
@@ -149,10 +196,14 @@ export function FolderGraph({ folder }: { folder: string }) {
   const near = new Set<number>();
   if (hover !== null) for (const [a, b] of edges) if (a === hover || b === hover) near.add(a === hover ? b : a);
   const radius = (deg: number) => 4 + Math.min(10, Math.sqrt(deg) * 2.2);
-  const toGraph = (e: React.PointerEvent) => {
-    const r = svg.current!.getBoundingClientRect();
-    return { x: (e.clientX - r.left - r.width / 2 - view.x) / view.k, y: (e.clientY - r.top - r.height / 2 - view.y) / view.k };
-  };
+  const seen = pts.current.map((p) => (flat ? { x: p.x, y: p.y, s: 1, near: 1 } : project(p, cam)));
+  // Notes in front cover those behind.
+  const order = nodes.map((_, i) => i);
+  if (!flat) order.sort((a, b) => (seen[a]?.near ?? 0) - (seen[b]?.near ?? 0));
+  const colorOf = (path: string) => colors.get(groupOf(path, folder) ?? "");
+  const used = new Set(nodes.map((n) => groupOf(n.path, folder) ?? ""));
+  const legend = [...colors].filter(([g]) => used.has(g));
+  const others = nodes.some((n) => !colorOf(n.path));
 
   return (
     <div className="graph">
@@ -169,6 +220,14 @@ export function FolderGraph({ folder }: { folder: string }) {
           </button>
         )}
         <span className="spacer" />
+        <div className="fb-mode" role="group" aria-label={tx("그래프 모양")}>
+          <button className={flat ? "on" : ""} aria-pressed={flat} title={tx("평면으로 보기")} onClick={() => switchTo(true)}>
+            2D
+          </button>
+          <button className={flat ? "" : "on"} aria-pressed={!flat} title={tx("입체로 보기: 끌면 돌고, 오른쪽 버튼으로 끌면 옮겨집니다")} onClick={() => switchTo(false)}>
+            3D
+          </button>
+        </div>
         <button className="btn ghost small" title={tx("노트 이름이 링크 없이 적힌 곳을 모아 링크로 바꿉니다")} onClick={() => runCommand("links.candidates")}>
           {tx("연결 후보 모아 보기")}
         </button>
@@ -179,77 +238,110 @@ export function FolderGraph({ folder }: { folder: string }) {
       {!nodes.length ? (
         <p className="muted pad">{tx("보여 줄 노트가 없습니다.")}</p>
       ) : (
-        <svg
-          ref={svg}
-          className="graph-canvas"
-          viewBox={`0 0 ${size.w} ${size.h}`}
-          onPointerDown={(e) => {
-            if (e.button !== 0) return;
-            (e.target as Element).setPointerCapture?.(e.pointerId);
-            const i = Number((e.target as Element).getAttribute("data-i") ?? NaN);
-            drag.current = Number.isNaN(i) ? { kind: "pan", x: e.clientX - view.x, y: e.clientY - view.y, moved: false } : { kind: "node", i, moved: false };
-          }}
-          onPointerMove={(e) => {
-            const d = drag.current;
-            if (!d) return;
-            // A hand that shakes a little while clicking an empty spot doesn't move the picture.
-            if (d.kind === "pan" && !d.moved && Math.hypot(e.clientX - d.x - view.x, e.clientY - d.y - view.y) < 4) return;
-            d.moved = true;
-            if (d.kind === "pan") setView((v) => ({ ...v, x: e.clientX - d.x, y: e.clientY - d.y }));
-            else {
-              const p = pts.current[d.i];
-              Object.assign(p, toGraph(e), { vx: 0, vy: 0 });
-              redraw((n) => n + 1);
-            }
-          }}
-          onPointerUp={(e) => {
-            const d = drag.current;
-            drag.current = null;
-            if (d?.kind === "pan" && !d.moved) unfocus();
-            if (d?.kind === "node" && !d.moved) {
-              useApp.getState().openNote(nodes[d.i].path, undefined, undefined, { newTab: e.ctrlKey || e.metaKey });
-            }
-          }}
-        >
-          <g transform={`translate(${size.w / 2 + view.x} ${size.h / 2 + view.y}) scale(${view.k})`}>
-            <g className="graph-edges">
-              {edges.map(([a, b]) => {
-                const p = pts.current[a];
-                const q = pts.current[b];
-                if (!p || !q) return null;
-                const cls = hover !== null ? (a === hover || b === hover ? "on" : "") : focused && !focused.has(a) && !focused.has(b) ? "dim" : "";
-                return <line key={`${a}-${b}`} x1={p.x} y1={p.y} x2={q.x} y2={q.y} className={cls} />;
+        <div className="graph-body">
+          <svg
+            ref={svg}
+            className="graph-canvas"
+            viewBox={`0 0 ${size.w} ${size.h}`}
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={(e) => {
+              if (drag.current || (e.button !== 0 && (flat || e.button !== 2))) return;
+              // On the picture, not the dot: dots change places in the page as the graph turns.
+              e.currentTarget.setPointerCapture?.(e.pointerId);
+              const i = e.button === 0 ? (e.target as Element).getAttribute("data-i") : null;
+              const kind = i !== null ? "node" : flat || e.button === 2 ? "pan" : "turn";
+              drag.current = { kind, i: Number(i), button: e.button, x: e.clientX, y: e.clientY, moved: false };
+            }}
+            onPointerMove={(e) => {
+              const d = drag.current;
+              if (!d) return;
+              const [dx, dy] = [e.clientX - d.x, e.clientY - d.y];
+              // A hand that shakes a little while clicking doesn't move the picture or the note.
+              if (!d.moved && Math.hypot(dx, dy) < 4) return;
+              Object.assign(d, { x: e.clientX, y: e.clientY, moved: true });
+              if (d.kind === "pan") setView((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
+              else if (d.kind === "turn")
+                setCam((c) => ({ ...c, yaw: c.yaw + dx * 0.006, pitch: Math.max(-Math.PI / 2, Math.min(Math.PI / 2, c.pitch - dy * 0.006)) }));
+              else {
+                const p = pts.current[d.i];
+                if (!p) return;
+                const k = view.k * (seen[d.i]?.s ?? 1);
+                const by = flat ? { x: dx / k, y: dy / k, z: 0 } : unproject(dx / k, dy / k, cam);
+                Object.assign(p, { x: p.x + by.x, y: p.y + by.y, z: p.z + by.z, vx: 0, vy: 0, vz: 0 });
+                redraw((n) => n + 1);
+              }
+            }}
+            onPointerCancel={() => (drag.current = null)}
+            onPointerUp={(e) => {
+              const d = drag.current;
+              if (!d || e.button !== d.button) return;
+              drag.current = null;
+              if (d.moved || d.button !== 0) return;
+              if (d.kind === "node") useApp.getState().openNote(nodes[d.i].path, undefined, undefined, { newTab: e.ctrlKey || e.metaKey });
+              else unfocus();
+            }}
+          >
+            <g transform={`translate(${size.w / 2 + view.x} ${size.h / 2 + view.y}) scale(${view.k})`}>
+              <g className="graph-edges">
+                {edges.map(([a, b]) => {
+                  const p = seen[a];
+                  const q = seen[b];
+                  if (!p || !q) return null;
+                  const cls = hover !== null ? (a === hover || b === hover ? "on" : "") : focused && !focused.has(a) && !focused.has(b) ? "dim" : "";
+                  return <line key={`${a}-${b}`} x1={p.x} y1={p.y} x2={q.x} y2={q.y} className={cls} style={flat || cls ? undefined : { opacity: 0.3 + 0.35 * (p.near + q.near) }} />;
+                })}
+              </g>
+              {order.map((i) => {
+                const n = nodes[i];
+                const p = seen[i];
+                if (!p) return null;
+                const r = radius(n.deg) * p.s;
+                const zoom = view.k * p.s;
+                const lit = hover !== null ? hover === i || near.has(i) : !!focused?.has(i);
+                // Names picked out stay readable from afar.
+              const font = 11 / Math.max(view.k, lit ? 0.2 : 0.6);
+              const dim = (hover !== null || focused !== null) && !lit;
+                const named = lit && (hover !== null || focused!.size <= 60);
+                const label = nodes.length <= 60 || named || n.path === openPath || zoom >= 1.4 || (n.deg >= 3 && zoom >= 0.8);
+                return (
+                  <g
+                    key={n.path}
+                    className={`graph-node${n.path === openPath ? " current" : ""}${dim ? " dim" : ""}${lit ? " lit" : ""}`}
+                    transform={`translate(${p.x} ${p.y})`}
+                    style={{ "--dot": colorOf(n.path), "--near": `${lit ? 100 : Math.round(40 + 60 * p.near)}%` } as React.CSSProperties}
+                    onPointerEnter={() => setHover(i)}
+                    onPointerLeave={() => setHover(null)}
+                  >
+                    <circle r={r} data-i={i}>
+                      <title>{n.path}</title>
+                    </circle>
+                    {label && (
+                      <text y={r + font} fontSize={font}>
+                        {n.title}
+                      </text>
+                    )}
+                  </g>
+                );
               })}
             </g>
-            {nodes.map((n, i) => {
-              const p = pts.current[i];
-              if (!p) return null;
-              const r = radius(n.deg);
-              const lit = hover !== null ? hover === i || near.has(i) : !!focused?.has(i);
-              const dim = (hover !== null || focused !== null) && !lit;
-              const named = lit && (hover !== null || focused!.size <= 60);
-              const label = nodes.length <= 60 || named || n.path === openPath || view.k >= 1.4 || (n.deg >= 3 && view.k >= 0.8);
-              return (
-                <g
-                  key={n.path}
-                  className={`graph-node${n.path === openPath ? " current" : ""}${dim ? " dim" : ""}${lit ? " lit" : ""}`}
-                  transform={`translate(${p.x} ${p.y})`}
-                  onPointerEnter={() => setHover(i)}
-                  onPointerLeave={() => setHover(null)}
-                >
-                  <circle r={r} data-i={i}>
-                    <title>{n.path}</title>
-                  </circle>
-                  {label && (
-                    <text y={r + 11} fontSize={11 / Math.max(view.k, 0.6)}>
-                      {n.title}
-                    </text>
-                  )}
-                </g>
-              );
-            })}
-          </g>
-        </svg>
+          </svg>
+          {legend.length + Number(others) > 1 && (
+            <ul className="graph-legend">
+              {legend.map(([g, color]) => (
+                <li key={g} title={g}>
+                  <i style={{ background: color }} />
+                  {baseName(g)}
+                </li>
+              ))}
+              {others && (
+                <li>
+                  <i />
+                  {tx("그 밖")}
+                </li>
+              )}
+            </ul>
+          )}
+        </div>
       )}
     </div>
   );
