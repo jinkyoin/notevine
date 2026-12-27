@@ -373,7 +373,7 @@ export interface BackupResult {
   remote_missing: boolean;
 }
 
-export type PluginPermission = "read" | "write" | "network";
+export type PluginPermission = "read" | "write" | "network" | "theme";
 
 /** An installed plugin; `error` says why it can't be used. */
 export interface PluginInfo {

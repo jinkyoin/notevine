@@ -10,6 +10,7 @@ import { api, errorMessage, type PluginInfo, type PluginPermission } from "./api
 import { registerCommands } from "./commands";
 import { CALLOUTS, customCallouts } from "./lib/callout";
 import { noteCallouts } from "./lib/renderNote";
+import { applyColors, colorWarnings, DEFAULT_COLORS, parseColors, savedColors, saveColors } from "./lib/appColors";
 import { revealPlugin } from "./lib/rightPanel";
 import { useApp } from "./store";
 import { ancestors, otherFiles } from "./lib/tree";
@@ -19,6 +20,7 @@ export const PERMISSION_LABEL: Record<PluginPermission, string> = {
   read: tx("노트 읽기 (목록·내용·열린 노트·선택한 글, 다른 파일의 이름, 노트 열기·저장과 폴더 선택 알림, 폴더 메뉴)"),
   write: tx("노트 쓰기 (노트 고치기·만들기, 편집기에 글 넣기)"),
   network: tx("인터넷 접속 (웹 페이지 받아 오기)"),
+  theme: tx("화면 색 바꾸기 (앱의 강조색·바탕·사이드바·글자 색)"),
 };
 
 /** Each call a plugin can make and the permission it needs (null = always allowed). */
@@ -42,6 +44,9 @@ const NEEDS: Record<string, PluginPermission | null> = {
   "notes.create": "write",
   "editor.insert": "write",
   "net.fetch": "network",
+  "theme.get": "theme",
+  "theme.set": "theme",
+  "theme.reset": "theme",
 };
 
 export const PLUGIN_EVENTS = ["note-open", "note-save", "folder-select"] as const;
@@ -154,6 +159,7 @@ const BOOTSTRAP = `
       insert: (text) => call("editor.insert", String(text)),
     },
     net: { fetch: (url) => call("net.fetch", String(url)) },
+    theme: { get: () => call("theme.get"), set: (colors) => call("theme.set", colors), reset: () => call("theme.reset") },
   });
 })();
 `;
@@ -214,6 +220,8 @@ class PluginHost {
     source: string,
     granted: PluginPermission[],
     holder: HTMLElement,
+    /** The note folder it runs for. */
+    private readonly root: string,
   ) {
     this.perms = new Set(granted);
     const f = document.createElement("iframe");
@@ -410,6 +418,23 @@ class PluginHost {
         const page = await api.fetchPage(str(0));
         return { url: page.url, text: page.html };
       }
+      case "theme.get": {
+        const saved = savedColors(this.root);
+        return { colors: saved?.plugin === pid ? saved.colors : DEFAULT_COLORS, defaults: DEFAULT_COLORS };
+      }
+      case "theme.set": {
+        const colors = parseColors(args[0]);
+        saveColors(this.root, pid, colors);
+        applyColors(colors);
+        return colorWarnings(colors);
+      }
+      case "theme.reset":
+        // Not what another plugin set.
+        if (savedColors(this.root)?.plugin === pid) {
+          saveColors(this.root, pid, null);
+          applyColors(null);
+        }
+        return null;
     }
     return null;
   }
@@ -453,17 +478,21 @@ export function usePluginHost() {
     document.body.appendChild(holder);
     window.addEventListener("message", onMessage);
     usePlugins.setState({ errors: {}, panels: {}, folderItems: [] });
+    // At once, so the app doesn't flash in its own colors; taken away below when the plugin is no longer on.
+    const saved = savedColors(root);
+    applyColors(saved?.colors ?? null);
     (async () => {
       const infos = await api.listPlugins().catch(() => [] as PluginInfo[]);
       if (!live) return;
       usePlugins.setState({ infos });
+      if (saved && !infos.some((i) => i.id === saved.plugin && !i.error && i.granted?.includes("theme"))) applyColors(null);
       for (const info of infos) {
         const g = info.granted;
         if (info.error || !g) continue;
         try {
           const source = await api.pluginSource(info.id);
           if (!live) return;
-          hosts.push(new PluginHost(info, source, g, holder));
+          hosts.push(new PluginHost(info, source, g, holder, root));
         } catch (e) {
           usePlugins.setState((s) => ({ errors: { ...s.errors, [info.id]: errorMessage(e) } }));
         }
@@ -473,6 +502,7 @@ export function usePluginHost() {
       live = false;
       hosts.forEach((h) => h.stop());
       hosts = [];
+      applyColors(null);
       holder.remove();
       window.removeEventListener("message", onMessage);
     };

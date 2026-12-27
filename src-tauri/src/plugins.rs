@@ -18,7 +18,7 @@ use crate::trust::{PluginGrant, VaultTrust, vault_root};
 use crate::vault::Vault;
 
 /// What a plugin may ask for. Anything else in a manifest makes it unusable.
-pub const PERMISSIONS: [&str; 3] = ["read", "write", "network"];
+pub const PERMISSIONS: [&str; 4] = ["read", "write", "network", "theme"];
 const MAX_SOURCE: u64 = 2 * 1024 * 1024;
 const SAMPLE_ID: &str = "hello-notevine";
 
@@ -224,8 +224,9 @@ macro_rules! bundled {
     };
 }
 
-/// 강조 상자 모아 보기, 폴더 목차, 선택 영역 서식 정리, 회의록 후속 작업, 노트 점검, LLMWiki 출처 점검.
-const BUNDLED: [(&str, &str, &str); 6] = [
+/// 디자인 색상, 강조 상자 모아 보기, 폴더 목차, 선택 영역 서식 정리, 회의록 후속 작업, 노트 점검, LLMWiki 출처 점검.
+const BUNDLED: [(&str, &str, &str); 7] = [
+    bundled!("app-colors"),
     bundled!("callout-list"),
     bundled!("folder-toc"),
     bundled!("format-selection"),
@@ -478,6 +479,7 @@ mod tests {
         assert_eq!(
             list.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
             [
+                "app-colors",
                 "callout-list",
                 "folder-toc",
                 "format-selection",
@@ -488,10 +490,12 @@ mod tests {
             ]
         );
         assert!(list.iter().all(|p| p.error.is_none()));
-        // 강조 상자 모아 보기 only reads.
-        assert!(
-            list.iter()
-                .all(|p| p.permissions == if p.id == "callout-list" { vec!["read"] } else { vec!["read", "write"] })
-        );
+        // 강조 상자 모아 보기 only reads; 디자인 색상 sees no notes at all.
+        assert!(list.iter().all(|p| p.permissions
+            == match p.id.as_str() {
+                "app-colors" => vec!["theme"],
+                "callout-list" => vec!["read"],
+                _ => vec!["read", "write"],
+            }));
     }
 }

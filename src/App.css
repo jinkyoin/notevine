@@ -3694,6 +3694,12 @@ textarea.ai-instructions {
   background: var(--bg);
   color: var(--text);
 }
+.plugin-body input[type="color"] {
+  width: 44px;
+  height: 26px;
+  padding: 2px;
+  cursor: pointer;
+}
 .set-actions {
   display: flex;
   flex-wrap: wrap;
