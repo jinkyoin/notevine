@@ -238,8 +238,7 @@ impl Page {
         }
         let mut space = false;
         let mut any = false;
-        for i in from..to {
-            let c = self.chars[i];
+        for (i, &c) in self.chars.iter().enumerate().take(to).skip(from) {
             if is_gap(c) {
                 space |= c.is_whitespace();
                 continue;
