@@ -30,7 +30,7 @@ describe("backup that waits for its remote", () => {
     expect(await first).toBe(false);
     expect(messages()[1]).toContain("3분 동안 응답하지 않아");
 
-    now.mockResolvedValueOnce({ committed: false, files: 0, pushed: true, pulled: false, remote_missing: false });
+    now.mockResolvedValueOnce({ committed: false, files: 0, pushed: true, pulled: false, remote_missing: false, conflict_copies: [] });
     expect(await useApp.getState().backupNow()).toBe(true);
   });
 

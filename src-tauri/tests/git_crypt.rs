@@ -290,14 +290,22 @@ fn two_pcs_merge_encrypted_notes() {
     let blob = git_raw(Path::new(&url), &["show", "HEAD:회의.md"]);
     assert!(blob.stdout.starts_with(b"NVENC"), "the merge result is encrypted too");
 
-    // The same line: nothing half-merged, the reason given.
+    // The same line: this PC's text stays, the other PC's goes to a copy, decrypted here
+    // and encrypted on the remote.
     std::fs::write(b.join("회의.md"), "1 B\n2\n3 B\n4\n5 A\n").unwrap();
     assert!(backup_with_exe(&b, "B3", Some(&key), exe()).unwrap().pushed);
     std::fs::write(a.join("회의.md"), "1 B\n2\n3 A\n4\n5 A\n").unwrap();
-    let e = backup_with_exe(&a, "A3", Some(&key), exe()).unwrap_err().to_string();
-    assert!(e.contains("다른 PC에서 같은 노트를 고쳐 합치지 못했습니다") && e.contains("회의.md"), "{e}");
+    let r = backup_with_exe(&a, "A3", Some(&key), exe()).unwrap();
+    assert!(r.pulled && r.pushed && r.conflict_copies.len() == 1, "{r:?}");
+    let copy = &r.conflict_copies[0];
+    assert!(copy.starts_with("회의 (충돌 "), "{copy}");
     assert_eq!(read(&a.join("회의.md")), "1 B\n2\n3 A\n4\n5 A\n");
+    assert_eq!(read(&a.join(copy)), "1 B\n2\n3 B\n4\n5 A\n");
     assert!(!a.join(".git/MERGE_HEAD").exists());
+    let blob = git_raw(Path::new(&url), &["show", &format!("HEAD:{copy}")]);
+    assert!(blob.stdout.starts_with(b"NVENC"), "the copy is encrypted too");
+    assert!(backup_with_exe(&b, "B4", Some(&key), exe()).unwrap().pulled);
+    assert_eq!(read(&b.join(copy)), "1 B\n2\n3 B\n4\n5 A\n");
 }
 
 /// Git never runs a clean filter on a zero-byte file, but it treats a zero-byte file whose

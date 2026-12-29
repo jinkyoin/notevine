@@ -1527,6 +1527,16 @@ export const useApp = create<AppStore>((set, get) => {
           remoteWarned = true;
           get().toast(tx("원격 저장소 주소가 없어 이 PC에만 저장했습니다. 설정 > 백업에서 주소를 넣어 주세요"), "error");
         }
+        // Not quiet-able either: the user has to compare the two versions and merge them.
+        const copies = r.conflict_copies ?? [];
+        if (copies.length) {
+          get().toast(
+            copies.length === 1
+              ? tx("다른 PC와 같은 곳을 고친 노트가 있어 다른 PC의 내용을 따로 두었습니다: {0}. 확인해 합친 뒤 지우세요", copies[0])
+              : tx("다른 PC와 같은 곳을 고친 노트가 {0}개 있어 다른 PC의 내용을 따로 두었습니다: {1}. 확인해 합친 뒤 지우세요", copies.length, copies.join(", ")),
+            "error",
+          );
+        }
         return true;
       } catch (e) {
         get().toast(tx("백업하지 못했습니다: {0}", errorMessage(e)), "error");

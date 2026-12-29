@@ -825,6 +825,8 @@
  "원격 저장소 로그인을 10분 동안 마치지 않아 멈췄습니다. 다시 시도해 로그인 창에서 로그인하세요": "Signing in to the remote repository was not finished within 10 minutes, so it was stopped. Try again and sign in in the sign-in window",
  "앞서 시작한 백업이 아직 끝나지 않았습니다": "The backup started earlier has not finished yet",
  "원격 저장소 주소가 없어 이 PC에만 저장했습니다. 설정 > 백업에서 주소를 넣어 주세요": "No remote repository address is set, so this was saved on this PC only. Add one in Settings > Backup",
+ "다른 PC와 같은 곳을 고친 노트가 있어 다른 PC의 내용을 따로 두었습니다: {0}. 확인해 합친 뒤 지우세요": "A note was changed in the same place on another PC, so the other PC's text was kept separately: {0}. Check it, merge, then delete it",
+ "다른 PC와 같은 곳을 고친 노트가 {0}개 있어 다른 PC의 내용을 따로 두었습니다: {1}. 확인해 합친 뒤 지우세요": "{0} notes were changed in the same place on another PC, so the other PC's text was kept separately: {1}. Check them, merge, then delete the copies",
  "백업했습니다 · {0}": "Backed up · {0}",
  "백업 중…": "Backing up…",
  "바뀐 노트 {0}개": "{0} changed notes",

@@ -371,6 +371,8 @@ export interface BackupResult {
   pushed: boolean;
   pulled: boolean;
   remote_missing: boolean;
+  /** 두 PC가 같은 곳을 고친 노트: 이 PC 글은 노트에 두고, 다른 PC 글을 넣은 사본 경로 */
+  conflict_copies: string[];
 }
 
 export type PluginPermission = "read" | "write" | "network" | "theme";

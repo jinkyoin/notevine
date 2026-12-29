@@ -19,7 +19,7 @@ Range.prototype.getClientRects ??= () => Object.assign([], { item: () => null })
 Range.prototype.getBoundingClientRect ??= () => new DOMRect();
 
 const vault: VaultInfo = { root: "E:/A", name: "v", drive: null, store_dir: "", store_on_this_pc: false, store_warning: null };
-const DONE = { committed: true, files: 1, pulled: false, pushed: false, remote_missing: false } as BackupResult;
+const DONE = { committed: true, files: 1, pulled: false, pushed: false, remote_missing: false, conflict_copies: [] } as BackupResult;
 const initial = useApp.getState();
 let host: HTMLDivElement;
 let root: Root;
@@ -129,5 +129,13 @@ describe("backing up when an edit could not be saved", () => {
     expect(await act(() => running)).toBe(false);
     expect(api.backupNow).not.toHaveBeenCalled();
     expect(await backup()).toBe(true);
+  });
+});
+
+describe("a note changed in the same place on two PCs", () => {
+  it("names the copy with the other PC's text, even for an automatic backup", async () => {
+    vi.mocked(api.backupNow).mockResolvedValueOnce({ ...DONE, pulled: true, pushed: true, conflict_copies: ["회의 (충돌 2026-12-29 0905).md"] });
+    expect(await backup(true)).toBe(true);
+    expect(said("다른 PC의 내용을 따로 두었습니다: 회의 (충돌 2026-12-29 0905).md")).toBe(true);
   });
 });

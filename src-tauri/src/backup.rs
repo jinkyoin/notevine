@@ -96,6 +96,9 @@ pub struct BackupResult {
     /// An encrypted vault has no remote, so nothing was sent anywhere. (A plain vault
     /// may be kept local on purpose, so it never sets this.)
     pub remote_missing: bool,
+    /// Notes both PCs changed in the same place: this PC's text stayed in the note and the
+    /// other PC's went to these copies beside it (vault-relative paths).
+    pub conflict_copies: Vec<String>,
 }
 
 fn git(dir: &Path, args: &[&str]) -> AppResult<String> {
@@ -787,6 +790,104 @@ fn unencrypted_outgoing(dir: &Path, key: &MasterKey) -> AppResult<Vec<String>> {
     Ok(bad)
 }
 
+/// A file a merge left unmerged, with its blob on each side (`None`: deleted there).
+struct Unmerged {
+    path: String,
+    ours: Option<String>,
+    theirs: Option<String>,
+}
+
+/// The unmerged files of a merge in progress, from `git ls-files -u`.
+fn unmerged_paths(dir: &Path) -> AppResult<Vec<Unmerged>> {
+    let out = git_bytes(dir, &["ls-files", "-u", "-z"], None)?;
+    let mut list: Vec<Unmerged> = Vec::new();
+    for rec in out.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+        // `<mode> <blob> <stage>\t<path>`
+        let rec = String::from_utf8_lossy(rec);
+        let Some((meta, path)) = rec.split_once('\t') else { continue };
+        let mut f = meta.split(' ');
+        let (_, Some(blob), Some(stage)) = (f.next(), f.next(), f.next()) else { continue };
+        let i = match list.iter().position(|u| u.path == path) {
+            Some(i) => i,
+            None => {
+                list.push(Unmerged { path: path.to_string(), ours: None, theirs: None });
+                list.len() - 1
+            }
+        };
+        match stage {
+            "2" => list[i].ours = Some(blob.to_string()),
+            "3" => list[i].theirs = Some(blob.to_string()),
+            _ => {}
+        }
+    }
+    Ok(list)
+}
+
+/// `rel` with " (충돌 {stamp})" before its extension, plus " 2", " 3"... while `taken`.
+fn copy_name(rel: &str, stamp: &str, taken: impl Fn(&str) -> bool) -> String {
+    let (dir, name) = match rel.rfind('/') {
+        Some(i) => (&rel[..=i], &rel[i + 1..]),
+        None => ("", rel),
+    };
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    let mut n = 1;
+    loop {
+        let more = if n == 1 { String::new() } else { format!(" {n}") };
+        let candidate = format!("{dir}{stem} (충돌 {stamp}){more}{ext}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+/// Ends a merge that stopped on conflicts without losing either side: a file both changed
+/// keeps this PC's version, and the other PC's goes to a conflict copy beside it; a file one
+/// side deleted keeps the side that changed it. Returns the copies made. On an error the
+/// caller undoes the merge (copies already written are left as files, never lost).
+fn keep_both(dir: &Path, unmerged: &[Unmerged], stamp: &str) -> AppResult<Vec<String>> {
+    let mut copies = Vec::new();
+    let mut add: Vec<String> = Vec::new();
+    for u in unmerged {
+        match (&u.ours, &u.theirs) {
+            (Some(_), Some(theirs)) => {
+                // Through the filters, as a checkout writes it (decrypted, line endings).
+                let text = git_bytes(dir, &["cat-file", "--filters", &format!("--path={}", u.path), theirs], None)?;
+                let copy = copy_name(&u.path, stamp, |p| dir.join(p).exists() || unmerged.iter().any(|o| o.path == p));
+                std::fs::write(dir.join(&copy), text)?;
+                git(dir, &["checkout", "--ours", "--", &u.path])?;
+                add.push(u.path.clone());
+                add.push(copy.clone());
+                copies.push(copy);
+            }
+            (Some(_), None) => {
+                git(dir, &["checkout", "--ours", "--", &u.path])?;
+                add.push(u.path.clone());
+            }
+            (None, Some(_)) => {
+                git(dir, &["checkout", "--theirs", "--", &u.path])?;
+                add.push(u.path.clone());
+            }
+            (None, None) => {
+                git(dir, &["rm", "-q", "--cached", "--ignore-unmatch", "--", &u.path])?;
+            }
+        }
+    }
+    if !add.is_empty() {
+        let mut args = vec!["add", "--"];
+        args.extend(add.iter().map(String::as_str));
+        git(dir, &args)?;
+    }
+    if !unmerged_paths(dir)?.is_empty() {
+        return Err(AppError::System("합치지 못한 파일이 남았습니다".into()));
+    }
+    git(dir, &["commit", "-q", "--no-edit"])?;
+    Ok(copies)
+}
+
 /// [`backup_with_exe`] with this program as the filter of an encrypted vault.
 pub fn backup_in(dir: &Path, message: &str, key: Option<&MasterKey>) -> AppResult<BackupResult> {
     let exe = if crypt_state(dir).is_some() { std::env::current_exe()? } else { Default::default() };
@@ -926,16 +1027,24 @@ pub fn backup_with_limits(
         let behind: u32 = git(dir, &["rev-list", "--count", &format!("HEAD..{remote_branch}")])?.parse().unwrap_or(0);
         if behind > 0 {
             if let Err(e) = git(dir, &["merge", "-q", "--no-edit", &remote_branch]) {
-                let conflicts = git(dir, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default();
-                let _ = git(dir, &["merge", "--abort"]);
-                return Err(if conflicts.is_empty() {
-                    e
-                } else {
-                    AppError::System(format!(
-                        "다른 PC에서 같은 노트를 고쳐 합치지 못했습니다: {}. 이 PC의 노트는 그대로 두었습니다. 한쪽에서 고친 뒤 다시 백업하세요",
-                        conflicts.lines().collect::<Vec<_>>().join(", ")
-                    ))
-                });
+                // Undoing the merge alone would leave the same conflict for every later
+                // backup, whatever the user edits: both versions are kept instead.
+                let unmerged = unmerged_paths(dir).unwrap_or_default();
+                if unmerged.is_empty() {
+                    let _ = git(dir, &["merge", "--abort"]);
+                    return Err(e);
+                }
+                let stamp = Local::now().format("%Y-%m-%d %H%M").to_string();
+                match keep_both(dir, &unmerged, &stamp) {
+                    Ok(copies) => r.conflict_copies = copies,
+                    Err(why) => {
+                        let _ = git(dir, &["merge", "--abort"]);
+                        let names = unmerged.iter().map(|u| u.path.as_str()).collect::<Vec<_>>().join(", ");
+                        return Err(AppError::System(format!(
+                            "다른 PC에서 같은 노트를 고쳐 합치지 못했습니다: {names}. 이 PC의 노트는 그대로 두었습니다 ({why})"
+                        )));
+                    }
+                }
             }
             r.pulled = true;
         }
@@ -1303,14 +1412,42 @@ mod tests {
         assert_eq!((s.changed, s.ahead, s.behind), (0, 0, 0));
         assert!(s.last_at.is_some() && s.last_message.is_some());
 
-        // Both change the same line: nothing is half-merged and the reason is given.
+        // Both change the same line: the backup still goes through. This PC's text stays in
+        // the note, the other PC's goes to a conflict copy beside it, and both PCs get both.
         fs::write(b.join("회의.md"), "# 회의 B\n").unwrap();
         git(&b, &["pull", "-q", "--no-rebase"]).unwrap();
         backup_in(&b, "B2", None).unwrap();
         fs::write(a.join("회의.md"), "# 회의 A\n").unwrap();
-        let e = backup_in(&a, "A2", None).unwrap_err().to_string();
-        assert!(e.contains("회의.md"), "{e}");
+        let r = backup_in(&a, "A2", None).unwrap();
+        assert!(r.committed && r.pulled && r.pushed, "{r:?}");
+        assert_eq!(r.conflict_copies.len(), 1, "{r:?}");
+        let copy = &r.conflict_copies[0];
+        assert!(copy.starts_with("회의 (충돌 ") && copy.ends_with(").md"), "{copy}");
         assert_eq!(fs::read_to_string(a.join("회의.md")).unwrap(), "# 회의 A\n");
+        assert_eq!(fs::read_to_string(a.join(copy)).unwrap(), "# 회의 B\n");
         assert!(!a.join(".git/MERGE_HEAD").exists());
+        assert_eq!(status_in(&a).unwrap().changed, 0, "nothing left unbacked");
+        assert!(backup_in(&b, "B3", None).unwrap().pulled);
+        assert_eq!(fs::read_to_string(b.join("회의.md")).unwrap(), "# 회의 A\n");
+        assert_eq!(fs::read_to_string(b.join(copy)).unwrap(), "# 회의 B\n");
+
+        // One side deleted a note the other changed: the changed text is kept, no copy.
+        fs::remove_file(b.join("할 일.md")).unwrap();
+        backup_in(&b, "B4", None).unwrap();
+        fs::write(a.join("할 일.md"), "- 질의서 보냄\n").unwrap();
+        let r = backup_in(&a, "A3", None).unwrap();
+        assert!(r.pushed && r.conflict_copies.is_empty(), "{r:?}");
+        assert_eq!(fs::read_to_string(a.join("할 일.md")).unwrap(), "- 질의서 보냄\n");
+    }
+
+    #[test]
+    fn a_conflict_copy_takes_a_free_name_and_keeps_the_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("폴더")).unwrap();
+        fs::write(tmp.path().join("폴더/보고 (충돌 2026-12-29 0905).pdf"), "x").unwrap();
+        let taken = |p: &str| tmp.path().join(p).exists();
+        assert_eq!(copy_name("폴더/보고.pdf", "2026-12-29 0905", taken), "폴더/보고 (충돌 2026-12-29 0905) 2.pdf");
+        assert_eq!(copy_name("회의.md", "2026-12-29 0905", taken), "회의 (충돌 2026-12-29 0905).md");
+        assert_eq!(copy_name(".gitignore", "2026-12-29 0905", taken), ".gitignore (충돌 2026-12-29 0905)");
     }
 }
